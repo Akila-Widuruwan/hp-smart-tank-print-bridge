@@ -15,9 +15,9 @@ without Wi-Fi or AirPrint), but the design is generic: any printer that is
 installed as a Windows print queue can be exposed through it.
 
 > **Download the latest version** (no Python needed):
-> - 🖥️ **Main PC (USB printer attached):** [**`PrintBridge-Setup-1.2.0.exe`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/PrintBridge-Setup-1.2.0.exe) — run the wizard, done. Tray icon, auto-start at logon, firewall rules and Duplex Helper included.
+> - 🖥️ **Main PC (USB printer attached):** [**`PrintBridge-Setup-1.2.1.exe`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/PrintBridge-Setup-1.2.1.exe) — run the wizard, done. Tray icon, auto-start at logon, firewall rules and Duplex Helper included.
 > - 💻 **Second Windows PC / laptop:** [**`Windows-Client-Setup.zip`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/Windows-Client-Setup.zip) — extract and run `Install-BridgePrinter.cmd` (no driver install needed).
-> - Or download the [**script zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.2.0.zip) if you prefer running from Python.
+> - Or download the [**script zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.2.1.zip) if you prefer running from Python.
 
 ### Supported clients at a glance
 
@@ -135,14 +135,14 @@ More detail: [`docs/architecture.md`](docs/architecture.md).
 
 ### Option A — `.exe` installer (recommended, no Python needed)
 
-1. Download [**`PrintBridge-Setup-1.2.0.exe`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/PrintBridge-Setup-1.2.0.exe).
+1. Download [**`PrintBridge-Setup-1.2.1.exe`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/PrintBridge-Setup-1.2.1.exe).
 2. Run it and keep the default options (**Start Print Bridge automatically when I sign in to Windows** is on by default).
 3. The app sits in the system tray and starts every time you log in — both the AirPrint/IPP server and the TCP 9100 relay run inside `PrintBridge.exe`.
 4. Use the tray menu for **Duplex Helper**, **Logs folder**, **Restart** or **Quit**. Uninstall from Windows *Settings → Apps* (cleans firewall rules and startup automatically).
 
 ### Option B — Python script installer
 
-1. Download the [**full release zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.2.0.zip) (or clone this repository; requires Python 3.10+).
+1. Download the [**full release zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.2.1.zip) (or clone this repository; requires Python 3.10+).
 2. Extract it, open `scripts`, and double-click **`Install-Server.cmd`** (accept the UAC prompt).
    - From PowerShell instead: `.\scripts\install.ps1 -PrinterName "HP Smart Tank 520_540 series" -ServiceName "HP Smart Tank 520"`.
 

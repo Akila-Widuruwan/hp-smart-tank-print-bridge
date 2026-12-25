@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-25
+
+### Fixed
+- **Phone no longer finds printer after reboot / Wi-Fi reconnect**: when the PC
+  booted or the user signed in before Wi-Fi was connected, `local_ip()` fell back
+  to `127.0.0.1` and mDNS announced `host A 127.0.0.1` (TTL 120 s, cache-flush) to
+  the network. Android/iOS cached that localhost address and stopped resolving
+  the printer. `local_ip()` now returns `None` rather than loopback and the mDNS
+  responder waits until a real LAN IPv4 address exists before binding/announcing.
+- **Stale mDNS cache on devices**: `MDNSResponder.close()` and IP-change rebinds
+  now multicast RFC 6762 §10.1 goodbye packets (TTL=0) for PTR/SRV/TXT/A so phones
+  immediately purge old addresses instead of keeping them for 120 s.
+- **Log noise**: tray status indicator checks the in-process `_IPP_READY` flag
+  instead of opening a TCP connection to `127.0.0.1:631` every 3 seconds.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

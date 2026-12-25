@@ -21,7 +21,7 @@ import time
 import uuid
 import io
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_NAME = "Print Bridge"
 BASE_DIR = r"C:\ProgramData\PrintRelay"
 
@@ -326,12 +326,10 @@ def main():
         root.after(3000, refresh_status)
 
     def socket_ok():
-        import socket as _s
-        try:
-            with _s.create_connection(("127.0.0.1", 631), timeout=1):
-                return True
-        except Exception:
-            return False
+        # Check the in-process bridge thread state instead of opening a TCP
+        # socket every 3 s (which spams airprint.log with localhost connects).
+        return bool(runtime.air_thread and runtime.air_thread.is_alive()
+                    and getattr(runtime.airprint, "_IPP_READY", False))
 
     menu = pystray.Menu(
         pystray.MenuItem("Open Print Bridge", lambda: ui_queue.put("show"), default=True),

@@ -69,7 +69,8 @@ BASE = _CFG["base"]
 LOG_PATH = os.path.join(BASE, "airprint.log")
 JOBS_DIR = os.path.join(BASE, "jobs")
 
-BRIDGE_VERSION = "1.2.0"
+BRIDGE_VERSION = "1.2.1"
+_IPP_READY = False
 PRINTER_NAME = _CFG["printer_name"]
 SERVICE_NAME = _CFG["service_name"]
 HOST_NAME = _CFG["host_name"]
@@ -281,20 +282,28 @@ def _pick_local_ip(candidates, preferred=None):
     return cands[0]
 
 
+def _usable_lan_ip(ip):
+    return bool(ip) and not ip.startswith("127.") and not ip.startswith("169.254.")
+
+
 def local_ip():
-    """This PC's stable LAN IPv4 address (ignores VPN virtual adapters)."""
+    """This PC's stable LAN IPv4 address, or None if Wi-Fi/LAN is not up yet.
+
+    Never returns 127.0.0.1: announcing loopback over mDNS poisons phone caches
+    (phones cache `host A 127.0.0.1` with TTL=120 and stop connecting to the PC).
+    """
     cands = _local_ipv4_addrs()
-    ip = _pick_local_ip(cands, _LAST_LAN_IP[0])
-    if ip:
+    ip = _pick_local_ip(cands, _LAST_LAN_IP[0] if _usable_lan_ip(_LAST_LAN_IP[0]) else None)
+    if _usable_lan_ip(ip):
         _LAST_LAN_IP[0] = ip
         return ip
     try:
         for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
-            if not ip.startswith("127.") and not ip.startswith("169.254."):
+            if _usable_lan_ip(ip):
                 return ip
     except Exception:
         pass
-    return "127.0.0.1"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1070,11 +1079,12 @@ class IPPHandler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             self._send(200, "image/png", ICON_PNG_48)
             return
+        ip_now = local_ip() or "0.0.0.0"
         body = (
             "AirPrint / IPP bridge v%s running on %s\n"
             "Printer: %s\n"
             "IPP URI: http://%s:%d/ipp/print\n"
-            % (BRIDGE_VERSION, local_ip(), SERVICE_NAME, local_ip(), IPP_PORT)
+            % (BRIDGE_VERSION, ip_now, SERVICE_NAME, ip_now, IPP_PORT)
         ).encode("utf-8")
         self._send(200, "text/plain; charset=utf-8", body)
 
@@ -1229,17 +1239,18 @@ class MDNSResponder(threading.Thread):
         }
         return [("%s=%s" % (k, v)).encode("utf-8") for k, v in props.items()]
 
-    def _records(self):
+    def _records(self, ttl=None):
         """All records describing the printer: PTRs (answers) + unique records (additional)."""
+        t = DNS_TTL if ttl is None else ttl
         ptrs = [
-            self._ptr("_ipp._tcp.local", INSTANCE_NAME),
-            self._ptr("_universal._sub._ipp._tcp.local", INSTANCE_NAME),
-            self._ptr("_services._dns-sd._udp.local", "_ipp._tcp.local"),
+            self._ptr("_ipp._tcp.local", INSTANCE_NAME, ttl=t),
+            self._ptr("_universal._sub._ipp._tcp.local", INSTANCE_NAME, ttl=t),
+            self._ptr("_services._dns-sd._udp.local", "_ipp._tcp.local", ttl=t),
         ]
         unique = [
-            self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT),
-            self._txt(INSTANCE_NAME, self._txt_strings()),
-            self._a(HOST_FQDN, self.ip),
+            self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT, ttl=t),
+            self._txt(INSTANCE_NAME, self._txt_strings(), ttl=t),
+            self._a(HOST_FQDN, self.ip, ttl=t),
         ]
         return ptrs, unique
 
@@ -1262,6 +1273,11 @@ class MDNSResponder(threading.Thread):
         log("mDNS responder bound %s:%d (group %s)" % (self.ip, MDNS_PORT, MDNS_GROUP))
 
     def close(self):
+        if self.running:
+            try:
+                self.send_goodbye()
+            except Exception:
+                pass
         self.running = False
         try:
             if self.sock:
@@ -1276,10 +1292,16 @@ class MDNSResponder(threading.Thread):
         except Exception:
             log("mDNS send failed:\n" + traceback.format_exc())
 
-    def announce(self):
-        ptrs, unique = self._records()
+    def announce(self, ttl=None):
+        ptrs, unique = self._records(ttl=ttl)
         pkt = struct.pack("!HHHHHH", 0, 0x8400, 0, len(ptrs), 0, len(unique)) + b"".join(ptrs) + b"".join(unique)
         self._send(pkt)
+
+    def send_goodbye(self):
+        """RFC 6762 s10.1 goodbye (TTL=0) so clients immediately flush cached records."""
+        for _ in range(3):
+            self.announce(ttl=0)
+            time.sleep(0.15)
 
     # ---- receiving ----
     def run(self):
@@ -1411,8 +1433,6 @@ class MDNSResponder(threading.Thread):
 
 def main():
     log("=== AirPrint bridge starting (pid %d) ===" % os.getpid())
-    ip = local_ip()
-    log("LAN IP detected: %s" % ip)
 
     threading.Thread(target=worker_loop, name="print-worker", daemon=True).start()
 
@@ -1429,6 +1449,17 @@ def main():
         return 1
     threading.Thread(target=server.serve_forever, name="ipp-http", daemon=True).start()
     log("IPP server listening on 0.0.0.0:%d" % IPP_PORT)
+    global _IPP_READY
+    _IPP_READY = True
+
+    # Never start mDNS on loopback (e.g. when the PC just booted and Wi-Fi has not
+    # connected yet): wait until a real LAN IPv4 address is available.
+    ip = local_ip()
+    while not _usable_lan_ip(ip):
+        log("No LAN IPv4 address yet (Wi-Fi connecting?); delaying mDNS until ready...")
+        time.sleep(3)
+        ip = local_ip()
+    log("LAN IP for mDNS: %s" % ip)
 
     mdns = MDNSResponder(ip)
     mdns.start()
@@ -1436,10 +1467,10 @@ def main():
     last_ip = ip
     try:
         while True:
-            time.sleep(30)
+            time.sleep(10)
             cur = local_ip()
-            if cur != last_ip and cur != "127.0.0.1":
-                log("IP changed %s -> %s, restarting mDNS" % (last_ip, cur))
+            if _usable_lan_ip(cur) and cur != last_ip:
+                log("IP changed %s -> %s, restarting mDNS (with goodbye for old)" % (last_ip, cur))
                 mdns.close()
                 time.sleep(1)
                 mdns = MDNSResponder(cur)
@@ -1448,6 +1479,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        _IPP_READY = False
         mdns.close()
     return 0
 

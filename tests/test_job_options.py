@@ -79,5 +79,53 @@ class LocalIpSelectionTests(unittest.TestCase):
         self.assertIsNone(A._pick_local_ip([]))
 
 
+class LoopbackSafetyTests(unittest.TestCase):
+    def test_local_ip_returns_none_not_loopback_when_no_nic_ready(self):
+        old = A._local_ipv4_addrs
+        A._local_ipv4_addrs = lambda: []
+        A._LAST_LAN_IP[0] = None
+        try:
+            # hostname resolution may fail or return real NIC; force socket fallback to loopback only
+            import socket
+            old_gh = socket.gethostbyname_ex
+            socket.gethostbyname_ex = lambda h: (h, [], ["127.0.0.1"])
+            try:
+                ip = A.local_ip()
+            finally:
+                socket.gethostbyname_ex = old_gh
+            self.assertIsNone(ip)
+        finally:
+            A._local_ipv4_addrs = old
+
+    def test_usable_lan_ip_rejects_loopback_and_apipa(self):
+        self.assertFalse(A._usable_lan_ip("127.0.0.1"))
+        self.assertFalse(A._usable_lan_ip("169.254.1.5"))
+        self.assertFalse(A._usable_lan_ip(None))
+        self.assertTrue(A._usable_lan_ip("192.168.8.160"))
+
+    def test_goodbye_packets_have_ttl_zero(self):
+        import struct
+        r = A.MDNSResponder("192.168.8.160")
+        sent = []
+        class FakeSock:
+            def sendto(self, pkt, addr):
+                sent.append((pkt, addr))
+        r.sock = FakeSock()
+        r.send_goodbye()
+        self.assertEqual(len(sent), 3)
+        for pkt, addr in sent:
+            self.assertEqual(addr[0], "224.0.0.251")
+            _, flags, _, an, _, ar = struct.unpack("!HHHHHH", pkt[:12])
+            self.assertEqual(an + ar, 6)
+            # walk answers and check TTLs are all zero
+            pos = 12
+            for _ in range(6):
+                _, pos = A.dec_name(pkt, pos)
+                rtype, rclass, ttl, rdlen = struct.unpack("!HHIH", pkt[pos:pos + 10])
+                self.assertEqual(ttl, 0)
+                pos += 10 + rdlen
+
+
+
 if __name__ == "__main__":
     unittest.main()
