@@ -941,7 +941,10 @@ class MDNSResponder(threading.Thread):
 
     # ---- record builders ----
     # ``legacy`` = reply to a query from a non-5353 source port (RFC 6762 s6.7:
-    # short TTL, no cache-flush bit, question echoed, query ID copied).
+    # no cache-flush bit, question echoed, query ID copied). TTL stays at
+    # DNS_TTL on purpose: caching clients like Android's print service remove
+    # the printer from their list when a short (10 s) TTL expires before their
+    # next browse query, which makes the entry flicker.
     def _ptr(self, name, target, ttl=DNS_TTL, legacy=False):
         t = enc_name(target)
         return enc_name(name) + struct.pack("!HHIH", DNS_PTR, 1, ttl, len(t)) + t
@@ -1096,7 +1099,7 @@ class MDNSResponder(threading.Thread):
             pos += 4
             questions.append((qname, qtype, qclass & 0x7FFF, bool(qclass & 0x8000)))
         legacy = addr[1] != MDNS_PORT
-        ttl = 10 if legacy else DNS_TTL
+        ttl = DNS_TTL
         answers, additionals = [], []
         instance_l = INSTANCE_NAME.lower()
         host_l = HOST_FQDN.lower()

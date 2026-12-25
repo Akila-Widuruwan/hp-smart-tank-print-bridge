@@ -72,7 +72,9 @@ class MDNSResponderTests(unittest.TestCase):
         self.assertEqual(hdr["ar"], 3)               # SRV + TXT + A additionals
         ptr = recs[0]
         self.assertEqual(ptr["type"], 12)
-        self.assertEqual(ptr["ttl"], 10)             # legacy TTL is short
+        # Full TTL: a short legacy TTL makes Android's print service drop the
+        # printer from its list before the next browse query (flickering entry).
+        self.assertEqual(ptr["ttl"], airprint.DNS_TTL)
         self.assertEqual(ptr["class"] & 0x8000, 0)   # no cache-flush bit
         target, _ = airprint.dec_name(ptr["rd"], 0)
         self.assertEqual(target, self.instance)
