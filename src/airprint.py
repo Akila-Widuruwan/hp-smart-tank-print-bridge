@@ -844,6 +844,9 @@ class IPPHandler(BaseHTTPRequestHandler):
         self._send(200, "text/plain; charset=utf-8", body)
 
     def do_POST(self):
+        log("HTTP request from %s: %s %s (len=%s, te=%s)" % (
+            self.address_string(), self.command, self.path,
+            self.headers.get("Content-Length"), self.headers.get("Transfer-Encoding")))
         body = self._read_body()
         try:
             resp = handle_ipp(body, self.headers.get("Host"))
@@ -856,6 +859,14 @@ class IPPHandler(BaseHTTPRequestHandler):
 class ReusableHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        log("TCP connect from %s:%d" % (addr[0], addr[1]))
+        return sock, addr
+
+    def handle_error(self, request, client_address):
+        log("HTTP connection error from %s:\n%s" % (client_address[0], traceback.format_exc()))
 
 
 # ---------------------------------------------------------------------------
@@ -920,21 +931,23 @@ class MDNSResponder(threading.Thread):
         self._last_log = {}
 
     # ---- record builders ----
-    def _ptr(self, name, target, ttl=DNS_TTL):
+    # ``legacy`` = reply to a query from a non-5353 source port (RFC 6762 s6.7:
+    # short TTL, no cache-flush bit, question echoed, query ID copied).
+    def _ptr(self, name, target, ttl=DNS_TTL, legacy=False):
         t = enc_name(target)
         return enc_name(name) + struct.pack("!HHIH", DNS_PTR, 1, ttl, len(t)) + t
 
-    def _srv(self, name, target, port, ttl=DNS_TTL):
+    def _srv(self, name, target, port, ttl=DNS_TTL, legacy=False):
         r = struct.pack("!HHH", 0, 0, port) + enc_name(target)
-        return enc_name(name) + struct.pack("!HHIH", DNS_SRV, 0x8001, ttl, len(r)) + r
+        return enc_name(name) + struct.pack("!HHIH", DNS_SRV, 1 if legacy else 0x8001, ttl, len(r)) + r
 
-    def _txt(self, name, strings, ttl=DNS_TTL):
+    def _txt(self, name, strings, ttl=DNS_TTL, legacy=False):
         r = b"".join(bytes([len(s)]) + s for s in strings)
-        return enc_name(name) + struct.pack("!HHIH", DNS_TXT, 0x8001, ttl, len(r)) + r
+        return enc_name(name) + struct.pack("!HHIH", DNS_TXT, 1 if legacy else 0x8001, ttl, len(r)) + r
 
-    def _a(self, name, ip, ttl=DNS_TTL):
+    def _a(self, name, ip, ttl=DNS_TTL, legacy=False):
         r = socket.inet_aton(ip)
-        return enc_name(name) + struct.pack("!HHIH", DNS_A, 0x8001, ttl, len(r)) + r
+        return enc_name(name) + struct.pack("!HHIH", DNS_A, 1 if legacy else 0x8001, ttl, len(r)) + r
 
     def _txt_strings(self):
         props = {
@@ -1038,12 +1051,12 @@ class MDNSResponder(threading.Thread):
             except Exception:
                 log("mDNS packet error:\n" + traceback.format_exc())
 
-    def _log_query(self, addr, qname, qtype):
-        key = (addr[0], qname)
+    def _log_query(self, addr, qname, qtype, qu=False):
+        key = (addr[0], qname, qtype)
         now = time.time()
         if now - self._last_log.get(key, 0) > 20:
             self._last_log[key] = now
-            log("mDNS query from %s: %s type %d" % (addr[0], qname, qtype))
+            log("mDNS query from %s:%d: %s type %d%s" % (addr[0], addr[1], qname, qtype, " QU" if qu else ""))
 
     def _handle_packet(self, data, addr):
         if len(data) < 12:
@@ -1062,57 +1075,58 @@ class MDNSResponder(threading.Thread):
             qtype, qclass = struct.unpack("!HH", data[pos:pos + 4])
             pos += 4
             questions.append((qname, qtype, qclass & 0x7FFF, bool(qclass & 0x8000)))
+        legacy = addr[1] != MDNS_PORT
+        ttl = 10 if legacy else DNS_TTL
         answers, additionals = [], []
         instance_l = INSTANCE_NAME.lower()
         host_l = HOST_FQDN.lower()
         want_unicast = False
         for qname, qtype, qclass, qu in questions:
             ql = qname.lower().rstrip(".")
-            self._log_query(addr, ql, qtype)
+            self._log_query(addr, ql, qtype, qu)
             if qu:
                 want_unicast = True
-            if ql == "_ipp._tcp.local" and qtype in (DNS_PTR, DNS_ANY):
-                answers.append(self._ptr("_ipp._tcp.local", INSTANCE_NAME))
-                additionals += [self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT),
-                                self._txt(INSTANCE_NAME, self._txt_strings()),
-                                self._a(HOST_FQDN, self.ip)]
-            elif ql == "_universal._sub._ipp._tcp.local" and qtype in (DNS_PTR, DNS_ANY):
-                # AirPrint subtype: PTR must point at the standard _ipp._tcp instance name
-                answers.append(self._ptr("_universal._sub._ipp._tcp.local", INSTANCE_NAME))
-                additionals += [self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT),
-                                self._txt(INSTANCE_NAME, self._txt_strings()),
-                                self._a(HOST_FQDN, self.ip)]
+            if ql in ("_ipp._tcp.local", "_universal._sub._ipp._tcp.local") and qtype in (DNS_PTR, DNS_ANY):
+                # PTR target must be the standard _ipp._tcp instance name (AirPrint subtype rule)
+                answers.append(self._ptr(qname, INSTANCE_NAME, ttl, legacy))
+                additionals += [self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT, ttl, legacy),
+                                self._txt(INSTANCE_NAME, self._txt_strings(), ttl, legacy),
+                                self._a(HOST_FQDN, self.ip, ttl, legacy)]
             elif ql == "_services._dns-sd._udp.local" and qtype in (DNS_PTR, DNS_ANY):
-                answers.append(self._ptr("_services._dns-sd._udp.local", "_ipp._tcp.local"))
-            elif ql == instance_l and qtype in (DNS_SRV, DNS_TXT, DNS_ANY):
+                answers.append(self._ptr(qname, "_ipp._tcp.local", ttl, legacy))
+            elif ql == instance_l:
                 if qtype in (DNS_SRV, DNS_ANY):
-                    answers.append(self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT))
-                    additionals.append(self._a(HOST_FQDN, self.ip))
-                if qtype in (DNS_TXT, DNS_ANY):
-                    answers.append(self._txt(INSTANCE_NAME, self._txt_strings()))
+                    answers.append(self._srv(qname, HOST_FQDN, IPP_PORT, ttl, legacy))
+                    additionals.append(self._a(HOST_FQDN, self.ip, ttl, legacy))
+                    additionals.append(self._txt(qname, self._txt_strings(), ttl, legacy))
+                elif qtype == DNS_TXT:
+                    answers.append(self._txt(qname, self._txt_strings(), ttl, legacy))
+                    additionals.append(self._a(HOST_FQDN, self.ip, ttl, legacy))
             elif ql == host_l and qtype in (DNS_A, DNS_ANY):
-                answers.append(self._a(HOST_FQDN, self.ip))
+                answers.append(self._a(qname, self.ip, ttl, legacy))
         if not answers:
             return
         key = ("reply", addr[0], questions[0][0].lower())
         now = time.time()
         if now - self._last_log.get(key, 0) > 20:
             self._last_log[key] = now
-            log("mDNS reply to %s:%d for %s (%d answers)" % (addr[0], addr[1], questions[0][0], len(answers)))
-        legacy = addr[1] != MDNS_PORT
-        if legacy or want_unicast:
-            qsec = b""
-            qcount = 0
-            if legacy:
-                qsec = b"".join(enc_name(q[0]) + struct.pack("!HH", q[1], q[2]) for q in questions)
-                qcount = len(questions)
-            pkt = (struct.pack("!HHHHHH", qid if legacy else 0, 0x8400, qcount, len(answers), 0, len(additionals))
+            log("mDNS reply to %s:%d for %s (%d answers, %d additional, %s)" % (
+                addr[0], addr[1], questions[0][0], len(answers), len(additionals),
+                "legacy unicast" if legacy else ("multicast+unicast" if want_unicast else "multicast")))
+        if legacy:
+            # RFC 6762 s6.7 legacy unicast response: copy query ID, echo questions
+            qsec = b"".join(enc_name(q[0]) + struct.pack("!HH", q[1], q[2]) for q in questions)
+            pkt = (struct.pack("!HHHHHH", qid, 0x8400, len(questions), len(answers), 0, len(additionals))
                    + qsec + b"".join(answers) + b"".join(additionals))
             self._send(pkt, addr)
         else:
+            # Always multicast (every resolver sees it, incl. Android's), plus
+            # a unicast copy when the querier asked for one (QU bit).
             pkt = (struct.pack("!HHHHHH", 0, 0x8400, 0, len(answers), 0, len(additionals))
                    + b"".join(answers) + b"".join(additionals))
             self._send(pkt)
+            if want_unicast:
+                self._send(pkt, addr)
 
 
 # ---------------------------------------------------------------------------

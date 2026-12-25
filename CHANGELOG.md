@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Android discovery** ("printer isn't available right now"): the mDNS responder
+  now follows RFC 6762 §6.7 for queries from a non-5353 source port — legacy
+  unicast replies echo the question, copy the query ID, use a 10 s TTL and no
+  cache-flush bit — and replies to QU-bit queries are sent both multicast and
+  unicast. Unknown service types (e.g. `_ipps._tcp`) are no longer answered.
+- **Diagnostics**: `airprint.log` now records every TCP connection and raw HTTP
+  request line, so clients that fail before sending an IPP request are visible.
+
+### Added
+
+- `tests/test_mdns.py`: unit tests for legacy unicast replies, QU-bit handling,
+  subtype PTR target and TXT record encoding.
+
 ## [1.0.0] - 2026-12-25
 
 First public release.
