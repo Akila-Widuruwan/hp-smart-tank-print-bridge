@@ -49,7 +49,10 @@ jobs:
         shell: bash
         run: |
           gh release create "$GITHUB_REF_NAME" \
+            --repo "${{ github.repository }}" \
+            --generate-notes --latest || true
+          gh release upload "$GITHUB_REF_NAME" \
             hp-smart-tank-print-bridge-*.zip \
             Windows-Client-Setup.zip \
             --repo "${{ github.repository }}" \
-            --generate-notes --latest
+            --clobber
