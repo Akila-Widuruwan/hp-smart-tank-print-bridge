@@ -23,7 +23,7 @@ jobs:
           # Full package (server + client)
           $full = Join-Path $stage "hp-smart-tank-print-bridge-$tag"
           New-Item -ItemType Directory -Path $full -Force | Out-Null
-          foreach ($dir in @("src", "scripts", "client", "tools", "docs")) {
+          foreach ($dir in @("src", "scripts", "client", "tools", "docs", "app", "packaging")) {
             Copy-Item $dir (Join-Path $full $dir) -Recurse
           }
           Copy-Item @("README.md", "CHANGELOG.md", "LICENSE", "config.example.json") $full -ErrorAction SilentlyContinue
@@ -54,5 +54,40 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" \
             hp-smart-tank-print-bridge-*.zip \
             Windows-Client-Setup.zip \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: powershell
+        run: |
+          $paths = @("$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          if (-not ($paths | Where-Object { Test-Path $_ })) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build PrintBridge Setup .exe
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-exe.ps1
+
+      - name: Upload installer to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "${{ github.repository }}" \
+            --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" \
+            dist-installer/PrintBridge-Setup-*.exe \
             --repo "${{ github.repository }}" \
             --clobber

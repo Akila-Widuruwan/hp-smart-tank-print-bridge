@@ -64,5 +64,20 @@ class JobOptionsTests(unittest.TestCase):
         )
 
 
+class LocalIpSelectionTests(unittest.TestCase):
+    def test_prefers_192_168_over_vpn_10_range(self):
+        self.assertEqual(A._pick_local_ip(["10.4.2.2", "192.168.8.160"]), "192.168.8.160")
+
+    def test_sticky_preference_keeps_wlan_when_vpn_connects(self):
+        self.assertEqual(
+            A._pick_local_ip(["192.168.8.160", "10.4.2.2"], preferred="192.168.8.160"),
+            "192.168.8.160",
+        )
+
+    def test_falls_back_when_preferred_ip_removed(self):
+        self.assertEqual(A._pick_local_ip(["10.0.0.50"], preferred="192.168.8.160"), "10.0.0.50")
+        self.assertIsNone(A._pick_local_ip([]))
+
+
 if __name__ == "__main__":
     unittest.main()

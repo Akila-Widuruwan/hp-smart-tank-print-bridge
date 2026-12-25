@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- **Self-contained Windows `.exe` installer** (`PrintBridge-Setup-1.2.0.exe`) —
+  bundles Python, PyMuPDF, Pillow and pywin32 via PyInstaller so **target PCs
+  do not need Python or pip installed**.
+- **System tray application** (`app/printbridge_app.py`): single process runs
+  both the IPP + mDNS bridge and the TCP 9100 raw relay, shows a status window
+  (physical printer, advertised name, IPP URI, raw address) and tray menu with
+  Open Duplex Helper / Logs folder / Restart / Quit. Single-instance mutex.
+- **Ready after installation**: Inno Setup wizard installs to Program Files,
+  creates Start Menu / optional desktop shortcuts, sets inbound firewall rules
+  (Private profile), extracts Duplex Helper + desktop `.url` shortcut, creates
+  the raw pass-through queue if missing and registers auto-start at user logon
+  (`HKCU\...\Run` with `--minimized`, toggleable in the wizard). Uninstaller
+  removes tasks, firewall rules and shortcuts. Legacy `AirPrintBridge` /
+  `PrintRelay` script tasks are disabled automatically so they never compete.
+- **Printer auto-detection**: on first run, if no `config.json` exists, the app
+  auto-detects the physical HP queue via `win32print`, generates a persistent
+  UUID and derives the mDNS host name from the PC name. Existing
+  `C:\ProgramData\PrintRelay\config.json` (UUID, name) is preserved.
+- `scripts/build-exe.ps1` reproducible build script and frozen `--selftest`
+  (verifies PyMuPDF rasterisation and PIL/pywin32 imports inside the `.exe`).
+  Release workflow now builds and attaches the Setup `.exe` on tags.
+
+### Fixed
+
+- **`local_ip()` no longer picks VPN/virtual adapters**: replaced the `netsh`
+  subprocess + default-route lookup with a ctypes `GetIpAddrTable` reader and
+  sticky IP selection (`192.168.x.x` preferred, current LAN IP kept while still
+  assigned). Previously connecting a VPN (e.g. `10.4.2.2` TAP adapter) caused
+  the IP-change monitor to rebind mDNS to the VPN IP after 30 seconds.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

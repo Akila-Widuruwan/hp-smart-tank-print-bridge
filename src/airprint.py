@@ -69,7 +69,7 @@ BASE = _CFG["base"]
 LOG_PATH = os.path.join(BASE, "airprint.log")
 JOBS_DIR = os.path.join(BASE, "jobs")
 
-BRIDGE_VERSION = "1.1.0"
+BRIDGE_VERSION = "1.2.0"
 PRINTER_NAME = _CFG["printer_name"]
 SERVICE_NAME = _CFG["service_name"]
 HOST_NAME = _CFG["host_name"]
@@ -225,39 +225,72 @@ ERR_OPERATION_NOT_SUPPORTED = 0x0501
 ERR_INTERNAL = 0x0500
 
 
-def _wifi_ip():
-    """Ask Windows for the Wi-Fi adapter's IPv4 address (most reliable)."""
+def _local_ipv4_addrs():
+    """All IPv4 addresses currently assigned on this Windows PC via GetIpAddrTable.
+
+    Pure ctypes (no netsh subprocess, locale-independent, instant).
+    """
+    import ctypes
+    addrs = []
     try:
-        out = subprocess.run(
-            ["netsh", "interface", "ip", "show", "addresses", "Wi-Fi"],
-            capture_output=True, text=True, timeout=5, errors="ignore",
-        ).stdout
-        m = re.search(r"IP Address:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", out)
-        if m and not m.group(1).startswith("169.254."):
-            return m.group(1)
+        iphlpapi = ctypes.windll.iphlpapi
+        size = ctypes.c_ulong(0)
+        iphlpapi.GetIpAddrTable(None, ctypes.byref(size), False)
+        if not size.value:
+            return []
+        buf = (ctypes.c_byte * size.value)()
+        if iphlpapi.GetIpAddrTable(ctypes.byref(buf), ctypes.byref(size), False) != 0:
+            return []
+        raw = ctypes.string_at(ctypes.byref(buf), size.value)
+        count = int.from_bytes(raw[0:4], "little")
+        # MIB_IPADDRROW: dwAddr (DWORD network byte order) is the first field;
+        # row size is fixed at 20 bytes for 32-bit DWORDs and pointers in union.
+        # MIB_IPADDRROW = 5 x DWORD + 2 x USHORT = 24 bytes on x86 and x64
+        row_size = 24
+        pos = 4
+        for _ in range(count):
+            if pos + 4 > len(raw):
+                break
+            addr = socket.inet_ntoa(raw[pos:pos + 4])
+            if addr and not addr.startswith("127.") and not addr.startswith("169.254."):
+                addrs.append(addr)
+            pos += row_size
     except Exception:
         pass
-    return None
+    return addrs
+
+
+_LAST_LAN_IP = [None]
+
+
+def _pick_local_ip(candidates, preferred=None):
+    """Choose a stable LAN IP from local addresses.
+
+    Keeps the previously chosen IP while it still exists (so connecting a VPN
+    never hijacks mDNS / advertised IPs), then prefers 192.168.x.x Wi-Fi nets.
+    """
+    cands = sorted(set(candidates))
+    if not cands:
+        return None
+    if preferred in cands:
+        return preferred
+    for prefix in ("192.168.", "10.", "172."):
+        for c in cands:
+            if c.startswith(prefix):
+                return c
+    return cands[0]
 
 
 def local_ip():
-    """This PC's LAN address: prefer the Wi-Fi adapter (where the iPhone is)."""
-    ip = _wifi_ip()
+    """This PC's stable LAN IPv4 address (ignores VPN virtual adapters)."""
+    cands = _local_ipv4_addrs()
+    ip = _pick_local_ip(cands, _LAST_LAN_IP[0])
     if ip:
+        _LAST_LAN_IP[0] = ip
         return ip
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
-            return ip
-    except Exception:
-        pass
-    try:
         for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
-            if ip.startswith("192.168.") or ip.startswith("10.") or ip.startswith("172."):
+            if not ip.startswith("127.") and not ip.startswith("169.254."):
                 return ip
     except Exception:
         pass
