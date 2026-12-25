@@ -765,6 +765,24 @@ def resolve_job_id(groups, host):
     return jid
 
 
+def classify_client(requested_attributes):
+    """Best-effort name of the print client behind a Get-Printer-Attributes
+    request.  Both Android print services are libcups based, so their
+    ``requested-attributes`` list is the most reliable fingerprint:
+
+    * HP Print Service Plugin asks for HP-proprietary extensions
+      (``hp-color-working-spaces-supported``, ``printer-strings-uri``, ...).
+    * Android's Default Print Service (bips) asks for ``printer-dns-sd-name``
+      together with ``document-format-details-supported`` (34 attributes).
+    """
+    low = set(a.lower() for a in requested_attributes)
+    if "hp-color-working-spaces-supported" in low or "printer-strings-uri" in low:
+        return "HP Print Service Plugin"
+    if "printer-dns-sd-name" in low and "document-format-details-supported" in low:
+        return "Android Default Print Service (bips)"
+    return None
+
+
 def handle_ipp(data, host_header):
     try:
         req = parse_ipp(data)
@@ -790,7 +808,10 @@ def handle_ipp(data, host_header):
         key = tuple(sorted(ra))
         if key not in _SEEN_REQATTRS:
             _SEEN_REQATTRS.add(key)
-            log("  requested-attributes (%d): %s" % (len(ra), ", ".join(ra) if ra else "(none)"))
+            client = classify_client(ra)
+            log("  requested-attributes (%d)%s: %s" % (
+                len(ra), " [client: %s]" % client if client else "",
+                ", ".join(ra) if ra else "(none)"))
         # Honour requested-attributes: return just the attributes asked for
         # ("all" / "printer-description" / empty list return everything).
         allow = None

@@ -174,5 +174,42 @@ class PrinterAttributesTests(unittest.TestCase):
         self.assertEqual(pos, len(data))
 
 
+class ClientFingerprintTests(unittest.TestCase):
+    """The two Android print clients are told apart by requested-attributes."""
+
+    # Exact list sent by Android's Default Print Service (bips), 34 names.
+    BIPS_ATTRS = [
+        "ipp-versions-supported", "printer-make-and-model", "printer-info",
+        "printer-dns-sd-name", "printer-name", "printer-location", "printer-uuid",
+        "printer-uri-supported", "uri-security-supported", "uri-authentication-supported",
+        "color-supported", "copies-supported", "document-format-supported",
+        "media-col-default", "media-default", "media-left-margin-supported",
+        "media-right-margin-supported", "media-top-margin-supported",
+        "media-bottom-margin-supported", "media-supported", "media-type-supported",
+        "output-bin-supported", "print-color-mode-supported", "print-quality-supported",
+        "printer-resolution-supported", "sides-supported", "printer-device-id",
+        "epcl-version-supported", "pclm-raster-back-side", "pclm-strip-height-preferred",
+        "pclm-compression-method-preferred", "pclm-source-resolution-supported",
+        "pwg-raster-document-sheet-back", "document-format-details-supported",
+    ]
+
+    # HP Print Service Plugin (74 attributes in total; these are the tell-tale ones).
+    HP_ATTRS = ["printer-state", "printer-strings-uri", "hp-color-working-spaces-supported",
+                "marker-names"]
+
+    def test_default_print_service_is_recognised(self):
+        self.assertEqual(len(self.BIPS_ATTRS), 34)
+        self.assertEqual(airprint.classify_client(self.BIPS_ATTRS),
+                         "Android Default Print Service (bips)")
+
+    def test_hp_print_service_plugin_is_recognised(self):
+        self.assertEqual(airprint.classify_client(self.HP_ATTRS),
+                         "HP Print Service Plugin")
+
+    def test_unknown_client_is_not_guessed(self):
+        self.assertIsNone(airprint.classify_client(["printer-name", "printer-state"]))
+        self.assertIsNone(airprint.classify_client([]))
+
+
 if __name__ == "__main__":
     unittest.main()

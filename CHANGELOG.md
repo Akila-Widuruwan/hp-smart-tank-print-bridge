@@ -34,9 +34,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which is the tag bips' native parser looks up — otherwise it discards the
   whole marker set.
 - **Diagnostics**: `airprint.log` records every TCP connection, raw HTTP request
-  line, the client `User-Agent` (e.g. `wPrintAndroid` for Default Print Service)
-  and the IPP response time in milliseconds; mDNS reply lines list the queried
-  names and the records actually answered.
+  line, the client `User-Agent`, the `requested-attributes` list and the IPP
+  response time in milliseconds; mDNS reply lines list the queried names and the
+  records actually answered. The two Android print clients are now easy to tell
+  apart: Default Print Service sends one ~1055-byte / 34-attribute request with
+  `ua=CUPS/2.2.9 ... IPP/2.0`, the HP Print Service Plugin sends 2158- / 2043- /
+  158-byte requests (74 / 68 / 1 attributes, incl. `hp-color-working-spaces-supported`)
+  with `ua=CUPS/2.2.6 ... IPP/2.0` about once per second and never a `Create-Job`.
+- **Docs**: troubleshooting §7 rewritten for Samsung One UI — how to reach the
+  *Printing* settings page (search `Printing`), turn the HP Print Service Plugin
+  off, delete saved *Add by IP* printers, which of the two list entries to pick,
+  and why Default Print Service hides its own entry while another enabled print
+  service claims the same IP.
 
 ### Added
 

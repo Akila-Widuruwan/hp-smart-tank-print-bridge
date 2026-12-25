@@ -125,39 +125,63 @@ Chrome/Edge have no "reverse page order" option — that is why the helper exist
 
 ## 7. Android lists the printer but says "This printer isn't available right now"
 
-The Android print dialog is driven by whichever print service is enabled on the
-phone. Two things commonly break a working bridge:
+Android's print dialog merges the printers reported by every enabled print
+service, so the same bridge can appear **twice** with only one entry working:
 
-**A. HP Print Service Plugin (or Mopria) enabled next to Default Print Service**
+| Entry in the list | Reported by | Works? |
+|---|---|---|
+| `HP Smart Tank 520 (AKIZZZ)` | Default Print Service (`com.android.bips`) | yes |
+| `192.168.8.160`, `HP Smart Tank 520 series` | HP Print Service Plugin (or a saved *Add by IP* entry) | no |
 
-Tell-tale signs in `airprint.log`:
+The message "This printer isn't available right now" is shown by the print
+dialog when the **selected** entry's `PrinterInfo` status is `STATUS_UNAVAILABLE`.
+For Default Print Service a printer is `STATUS_IDLE` only while it is both
+*discovered* and has *capabilities*; anything it loses is dropped after 3 s, so
+an entry that stays on screen as unavailable is almost always the HP plugin's.
 
-- `Get-Printer-Attributes` requests asking for 74 / 68 / 1 attributes, including
-  HP-only names such as `hp-color-working-spaces-supported`, `pdf-fit-to-page-*`,
-  `job-password-*`, `printer-strings-uri` — that is the HP plugin, not Android's
-  Default Print Service (`wPrintAndroid`, 34 attributes).
+### Samsung (One UI) steps
+
+1. Open **Settings** and search for `Printing` (the page also lives under
+   *General management → Printing* on older builds and
+   *Connected devices → Connection & sharing → Printing* on newer ones).
+2. Turn **off** *HP Print Service Plugin* (and *Samsung Print Service Plugin* /
+   *Mopria* if present). Keep **Default Print Service** on.
+   If the switch is greyed out: *Settings → Apps → HP Print Service Plugin →
+   Uninstall updates*, then try again.
+3. Open **Default Print Service** and delete saved printers named after an IP
+   address (e.g. `192.168.8.160`) — these come from *Add printer → Add by IP*
+   and never follow mDNS.
+4. Reopen the print dialog in any app and pick **`HP Smart Tank 520 (AKIZZZ)`**.
+
+### Tell-tale signs in `airprint.log`
+
+- **Default Print Service** (`ua=CUPS/2.2.9 (Linux ...; aarch64) IPP/2.0`):
+  one `Get-Printer-Attributes` of ~1055 bytes listing **34** attributes per
+  dialog open, answered in a few ms; when you press Print it follows up with
+  `Create-Job` (`op=0x0005`) / `Send-Document` (`op=0x0006`).
+- **HP Print Service Plugin** (`ua=CUPS/2.2.6 (Linux ...; aarch64) IPP/2.0`):
+  requests of 2158 bytes (**74** attributes, including HP-only names such as
+  `hp-color-working-spaces-supported`, `pdf-fit-to-page-*`, `job-password-*`,
+  `printer-strings-uri`), 2043 bytes (68 attributes) and 158 bytes
+  (`requested-attributes: printer-uuid` only), repeated about once per second
+  while its entry is selected — and **never** a `Create-Job`. The plugin only
+  polls; it never sends a job to a generic IPP responder.
 - mDNS queries from the phone for `_pdl-datastream._tcp.local` and
-  `_privet._tcp.local` — the HP plugin's discovery types (Default Print Service
-  only browses `_ipp._tcp` and `_ipps._tcp`).
+  `_privet._tcp.local` also come from the HP plugin (Default Print Service only
+  browses `_ipp._tcp` and `_ipps._tcp`).
 
-Default Print Service deliberately hides its own entry for a printer when another
-enabled print service claims the same IP, so the list ends up showing the HP
-plugin's entry; the HP plugin expects HP-specific behaviour and reports the
-generic IPP responder as unavailable.
+### Why the working entry can vanish
 
-**Fix:** Settings → Connected devices → Connection & sharing → Printing → turn
-**off** HP Print Service Plugin (or uninstall it) and keep **Default Print
-Service** on.
+Default Print Service hides its own entry for a printer whose IP another
+enabled print service claims through `PrintManager` recommendations
+(`LocalDiscoverySession.isHandledByOtherService`), and re-evaluates that every
+time the other service's recommendations change. With the HP plugin enabled the
+list therefore flickers between the two entries; disabling the plugin leaves
+only the Default Print Service entry.
 
-**B. Stale manual printer entries**
+### What the bridge must get right for Default Print Service
 
-An entry named after an IP address (e.g. `192.168.8.160`) comes from
-*Add printer → Add by IP*. It pins one URI and never follows mDNS, so it shows
-as unavailable when the path or port differs. Remove it (Default Print Service →
-⋮ → **Remove printer**) and let mDNS discovery add `HP Smart Tank 520 (AKIZZZ)`.
-
-**What the bridge must get right for Default Print Service** (all verified in
-`tests/`):
+All verified in `tests/`:
 
 | Requirement | Why |
 |---|---|
@@ -169,9 +193,10 @@ as unavailable when the path or port differs. Remove it (Default Print Service �
 | full TTL (120 s) on legacy unicast mDNS replies | short TTLs make bips expire and re-add the printer non-stop |
 | fast `Get-Printer-Attributes` response (< 500 ms) | bips' first capability pass times out at 500 ms and retries after 8 s |
 
-If the printer still fails after disabling the HP plugin, check the log for
-`ua=wPrintAndroid` lines and the `-> N bytes in X ms` timing, and note the exact
-time of the attempt.
+If it still fails, check the log for the `ua=` / `requested-attributes` /
+`-> N bytes in X ms` lines, note the exact time of the attempt, and confirm the
+phone can reach `http://192.168.8.160:631/` in its browser (it answers
+`AirPrint bridge running on 192.168.8.160`).
 
 ---
 
