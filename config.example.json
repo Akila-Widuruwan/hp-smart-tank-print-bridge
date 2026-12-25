@@ -1,0 +1,9 @@
+{
+  "printer_name": "HP Smart Tank 520_540 series",
+  "service_name": "HP Smart Tank 520 (Home)",
+  "host_name": "printbridge.local.",
+  "uuid": "6c1f7a52-3f0e-4d0e-9d0b-2f5a7c9e1a10",
+  "print_dpi": 300,
+  "raw_printer": "PrintRelay (Raw)",
+  "raw_port": 9100
+}

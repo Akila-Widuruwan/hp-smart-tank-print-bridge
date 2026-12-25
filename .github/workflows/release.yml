@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release zip archives
+        shell: powershell
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $stage = Join-Path $env:RUNNER_TEMP "pkg"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          # Full package (server + client)
+          $full = Join-Path $stage "hp-smart-tank-print-bridge-$tag"
+          New-Item -ItemType Directory -Path $full -Force | Out-Null
+          foreach ($dir in @("src", "scripts", "client", "tools", "docs")) {
+            Copy-Item $dir (Join-Path $full $dir) -Recurse
+          }
+          Copy-Item @("README.md", "CHANGELOG.md", "LICENSE", "config.example.json") $full -ErrorAction SilentlyContinue
+          # Double-click server wrappers at top level for convenience
+          Copy-Item scripts\Install-Server.cmd $full
+          Copy-Item scripts\Uninstall-Server.cmd $full
+          # Fix wrapper relative path when placed at top level
+          (Get-Content (Join-Path $full "Install-Server.cmd") -Raw).Replace("-File .\install.ps1", "-File .\scripts\install.ps1") | Set-Content (Join-Path $full "Install-Server.cmd")
+          (Get-Content (Join-Path $full "Uninstall-Server.cmd") -Raw).Replace("-File .\uninstall.ps1", "-File .\scripts\uninstall.ps1") | Set-Content (Join-Path $full "Uninstall-Server.cmd")
+
+          Compress-Archive -Path $full -DestinationPath "hp-smart-tank-print-bridge-$tag.zip"
+
+          # Standalone Windows client zip
+          $client = Join-Path $stage "client"
+          New-Item -ItemType Directory -Path $client -Force | Out-Null
+          Copy-Item client\* $client -Recurse
+          Copy-Item tools\duplex-helper.html $client
+          Compress-Archive -Path "$client\*" -DestinationPath "Windows-Client-Setup.zip"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            hp-smart-tank-print-bridge-*.zip \
+            Windows-Client-Setup.zip \
+            --repo "${{ github.repository }}" \
+            --generate-notes --latest

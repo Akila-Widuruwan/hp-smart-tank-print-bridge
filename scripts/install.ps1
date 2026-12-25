@@ -206,4 +206,11 @@ Write-Host "  Raw relay address     : ${wifiIp}:9100"
 Write-Host ""
 Write-Host "On iPhone/iPad: Share > Print > Printer > $ServiceName" -ForegroundColor Gray
 Write-Host "On Android    : Settings > Printing > Default Print Service > $ServiceName" -ForegroundColor Gray
-Write-Host "Make sure the phone and this PC are on the same Wi-Fi network." -ForegroundColor Gray
+Write-Host "On Windows PC : run client\Install-BridgePrinter.cmd on the second PC (no driver install needed)" -ForegroundColor Gray
+Write-Host "Make sure all devices are on the same Wi-Fi network." -ForegroundColor Gray
+
+$publicProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object NetworkCategory -eq "Public")
+if ($publicProfiles.Count -gt 0) {
+    Write-Warn ("Network profile is Public on: " + (($publicProfiles | ForEach-Object InterfaceAlias) -join ", ") +
+                ". Firewall rules above allow Private only. Set Wi-Fi to Private (Set-NetConnectionProfile -InterfaceAlias 'Wi-Fi' -NetworkCategory Private) or clients will be blocked.")
+}

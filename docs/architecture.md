@@ -6,8 +6,8 @@ The bridge is two independent Windows services written in Python:
 
 | Service | Script | Listens on | Purpose |
 |---|---|---|---|
-| AirPrint bridge | `src/airprint.py` | TCP 631, UDP 5353 | IPP print server + mDNS/DNS-SD responder for iOS/iPadOS/Android |
-| Raw relay | `src/relay.py` | TCP 9100 | JetDirect-style raw relay for desktop clients |
+| AirPrint bridge | `src/airprint.py` | TCP 631, UDP 5353 | IPP print server + mDNS/DNS-SD responder for iOS/iPadOS, Android Default Print Service and Windows IPP Class Driver |
+| Raw relay | `src/relay.py` | TCP 9100 | JetDirect-style raw relay for legacy / Linux clients |
 
 Both are registered as boot-time scheduled tasks running as `SYSTEM` and are
 started by `scripts/install.ps1`.

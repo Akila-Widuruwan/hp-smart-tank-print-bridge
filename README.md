@@ -1,16 +1,32 @@
 # HP Smart Tank Print Bridge
 
 [![CI](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Akila-Widuruwan/hp-smart-tank-print-bridge)](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/server-Windows%2010%20%7C%2011-blue)](#requirements)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 
 Turn a Windows PC with a **USB-only printer** into a wireless print server for
-**iPhone, iPad, Android, Windows and Linux** — no extra hardware, no cloud, no
-printer sharing, no credentials.
+**iPhone, iPad, Android and other Windows PCs** — no extra hardware, no cloud,
+no printer sharing, no credentials, and **no driver installation on client PCs**.
 
 The project was built for the **HP Smart Tank 520/540 series** (USB-only model
 without Wi-Fi or AirPrint), but the design is generic: any printer that is
 installed as a Windows print queue can be exposed through it.
+
+> **Download v1.1.0** (pre-built packages):
+> [**Full package (server + client)**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.1.0.zip) ·
+> [**Windows client only**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/Windows-Client-Setup.zip) ·
+> [Release notes](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest)
+
+### Supported clients at a glance
+
+| Client | How it prints | Setup on client | Status |
+|---|---|---|---|
+| **Windows 10 / 11 PC** | IPP → PDF → GDI (`Microsoft IPP Class Driver` inbox driver) | Run one script — auto-discovers bridge, no manual driver install | Verified on Windows 11 |
+| **iPhone / iPad** | AirPrint (Bonjour mDNS + IPP) | Automatic via Bonjour; pick printer in Share → Print | Verified |
+| **Android** (Default Print Service) | IPP Everywhere / Mopria-style IPP + PDF | Built-in Default Print Service; turn off HP plugin | Verified (Samsung, One UI) |
+| **Linux / legacy tools** | Raw TCP 9100 relay | Standard TCP socket port (needs matching driver) | Verified |
 
 ---
 
@@ -20,7 +36,8 @@ installed as a Windows print queue can be exposed through it.
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
-- [Installation](#installation)
+- [Quick start — main PC (server)](#quick-start--main-pc-server)
+- [Quick start — second Windows PC (no driver install)](#quick-start--second-windows-pc-no-driver-install)
 - [Configuration](#configuration)
 - [Using it from your devices](#using-it-from-your-devices)
 - [Duplex Helper (manual two-sided printing)](#duplex-helper-manual-two-sided-printing)
@@ -51,7 +68,8 @@ PC that already has the printer plugged in.
 
 | Feature | Details |
 |---|---|
-| **AirPrint / IPP Everywhere server** | TCP 631, IPP 1.1 and 2.0, PDF jobs (`Print-Job`, `Validate-Job`, `Create-Job`, `Send-Document`, `Get-Job-Attributes`, `Get-Jobs`, `Cancel-Job`, `Close-Job`, `Identify-Printer`) |
+| **Zero-driver Windows client installer** | Finds the bridge on TCP 631 automatically (works even when mDNS/multicast is blocked), installs via inbox Microsoft IPP Class Driver, removes old raw-9100 duplicates on request, adds Duplex Helper to desktop |
+| **AirPrint / IPP Everywhere server** | TCP 631, IPP 1.1 and 2.0, PDF jobs (`Print-Job`, `Validate-Job`, `Create-Job`, `Send-Document`, `Get-Job-Attributes`, `Get-Jobs`, `Cancel-Job`, `Close-Job`, `Identify-Printer`), honours `copies`, `monochrome` and landscape orientation |
 | **Bonjour / mDNS responder** | Hand-rolled DNS-SD responder advertising `_ipp._tcp` **and** the `_universal._sub._ipp._tcp` AirPrint subtype with full TXT records — no Bonjour installation required |
 | **iOS-compatible attribute set** | 80+ printer attributes including `urf-supported`, `media-col-*` collections, margins, tray, ink/marker levels, dates and mandatory-job attributes |
 | **PDF → GDI printing** | Renders each PDF page with PyMuPDF at 300 dpi and prints it through the existing Windows queue with GDI — works with HP V4 drivers that reject raw data |
@@ -67,10 +85,11 @@ flowchart LR
     subgraph Clients
         IPHONE[iPhone / iPad<br/>AirPrint]
         ANDROID[Android<br/>Default Print Service]
-        WIN[Windows / Linux<br/>raw TCP 9100]
+        WINPC[Second Windows PC<br/>Microsoft IPP Class Driver]
+        LEGACY[Linux / legacy<br/>raw TCP 9100]
     end
 
-    subgraph PC["Windows PC (print server)"]
+    subgraph PC["Main Windows PC (print server)"]
         MDNS[mDNS responder<br/>UDP 5353]
         IPP[IPP server<br/>TCP 631]
         RENDER[PyMuPDF + GDI<br/>PDF to pages]
@@ -85,18 +104,21 @@ flowchart LR
     ANDROID -- mDNS query --> MDNS
     IPHONE -- IPP / PDF --> IPP
     ANDROID -- IPP / PDF --> IPP
+    WINPC -- IPP / PDF (TCP 631) --> IPP
     IPP --> RENDER --> HPQ
-    WIN -- raw bytes --> RELAY --> RAWQ --> HPQ
+    LEGACY -- raw bytes --> RELAY --> RAWQ --> HPQ
     HPQ --> PRINTER
 ```
 
 1. The PC advertises **"HP Smart Tank 520 (AKIZZZ)"** over mDNS (`_ipp._tcp` +
-   AirPrint subtype).
-2. The phone discovers the printer, fetches capabilities
-   (`Get-Printer-Attributes`) and submits a PDF (`Create-Job` + `Send-Document`,
-   or `Print-Job`).
-3. The bridge renders every page and prints it through the local HP queue.
-4. The raw relay is an independent path for desktop clients (port 9100).
+   AirPrint subtype) and answers IPP on TCP 631.
+2. Phones discover the printer via Bonjour/mDNS; Windows clients use the
+   auto-discovery installer (TCP 631 probe) and Windows' built-in
+   **Microsoft IPP Class Driver** — Windows renders PDF and sends it over IPP.
+3. Clients submit PDF (`Print-Job`, or `Create-Job` + `Send-Document`); the
+   bridge renders every page with PyMuPDF and prints it via GDI through the
+   existing HP queue (so HP V4 driver quirks never apply).
+4. The raw relay is an optional independent path on port 9100.
 
 More detail: [`docs/architecture.md`](docs/architecture.md).
 
@@ -109,13 +131,17 @@ More detail: [`docs/architecture.md`](docs/architecture.md).
   profile must be **Private** (Windows blocks inbound sharing on Public networks).
 - Administrator rights for the installer.
 
-## Installation
+## Quick start — main PC (server)
+
+1. Download the [**full release zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.1.0.zip) (or clone this repository).
+2. Extract it, open `scripts`, and double-click **`Install-Server.cmd`** (accept the UAC prompt).
+   - From PowerShell instead: `.\scripts\install.ps1 -PrinterName "HP Smart Tank 520_540 series" -ServiceName "HP Smart Tank 520"`.
+
+Or from a git clone:
 
 ```powershell
 git clone https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge.git
 cd hp-smart-tank-print-bridge
-
-# Elevated PowerShell (Run as administrator)
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\install.ps1 -PrinterName "HP Smart Tank 520_540 series" -ServiceName "HP Smart Tank 520"
 ```
@@ -139,6 +165,33 @@ The installer:
 .\scripts\uninstall.ps1                    # stop services, remove tasks + firewall rules
 .\scripts\uninstall.ps1 -RemoveRawQueue -RemoveFiles   # also delete the queue and install dir
 ```
+(Or double-click `Uninstall-Server.cmd`.)
+
+## Quick start — second Windows PC (no driver install)
+
+No HP driver, no "Add Printer" wizard, no TCP port setup and no password prompt:
+
+1. On the second PC, download
+   [**Windows-Client-Setup.zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/Windows-Client-Setup.zip)
+   (or copy `client/` + `tools/duplex-helper.html` from the repo onto it via USB or network).
+2. Extract the zip and double-click **`Install-BridgePrinter.cmd`** (accept UAC).
+3. The script finds the bridge on the network automatically (~3 seconds),
+   installs **`HP Smart Tank 520 (...)`** with Windows' built-in
+   **Microsoft IPP Class Driver**, optionally removes any old TCP 9100 printer
+   entries pointing to the bridge PC, and places a **Duplex Helper** shortcut on
+   the desktop.
+
+Optional parameters (run `Install-BridgePrinter.ps1` from an elevated PowerShell):
+
+| Command | Effect |
+|---|---|
+| `.\Install-BridgePrinter.ps1 -BridgeHost 192.168.8.160 -TestPage` | Skip discovery, install against a fixed IP and print a test page |
+| `.\Install-BridgePrinter.ps1 -PrinterName "Office Tank" -RemoveLegacyRaw` | Custom local name; remove old TCP 9100 printers without asking |
+| `.\Install-BridgePrinter.ps1 -Uninstall` | Remove bridge IPP printers from this PC (asks for confirmation) |
+
+To remove only the client printer, double-click `Uninstall-BridgePrinter.cmd`.
+Tested on Windows 11: `Add-Printer -IppURL` uses `Microsoft IPP Class Driver`
+inbox, and Windows sends PDF directly to the bridge (`job COMPLETED`).
 
 ## Configuration
 
@@ -173,19 +226,22 @@ Restart-ScheduledTask -TaskName PrintRelay
 ### Android
 
 1. Connect to the same Wi-Fi as the PC.
-2. **Settings → Connected devices → Connection & preferences → Print →
-   Default Print Service** → enable it and wait a few seconds.
-3. **HP Smart Tank 520 (AKIZZZ)** appears in the printer list.
+2. Turn **off HP Print Service Plugin** (and Mopria) in Printing settings and keep
+   **Default Print Service** enabled — otherwise the HP plugin's duplicate entry
+   hides the working one and shows "This printer isn't available right now".
+3. **HP Smart Tank 520 (AKIZZZ)** appears in the printer list (verified on a
+   Samsung phone, printing both photos and documents via `wPrintAndroid`).
 4. Print from any app via **Share → Print** (or ⋮ → Print).
 
-Mopria-certified vendor plugins work as well; the HP Smart app does not (it only
-finds HP printers that are on the network themselves).
+See [Troubleshooting §7](docs/troubleshooting.md#7-android-lists-the-printer-but-says-this-printer-isnt-available-right-now)
+for exact Samsung One UI menu paths. The HP Smart app does not use IPP printers;
+it only finds HP printers that are on the network themselves.
 
-### Windows / Linux clients (raw relay)
+### Linux / legacy clients (raw TCP 9100 relay)
 
-- **Windows:** add a printer using a TCP/IP port `192.168.x.x:9100` with the
-  printer's own driver, or use the shared printer path if SMB works on your LAN.
-- **Linux:** `lpadmin -p tank -E -v socket://192.168.x.x:9100 -m everywhere`.
+- **Linux CUPS:** `lpadmin -p tank -E -v socket://192.168.x.x:9100 -m everywhere`.
+- **Windows without IPP (older builds):** you can still use the TCP 9100 relay
+  with a compatible driver, but prefer the zero-driver IPP installer above.
 
 ## Duplex Helper (manual two-sided printing)
 
@@ -209,19 +265,23 @@ Print file 1, flip the whole stack once, print file 2 — the stack comes out in
 ```
 .
 ├── src/
-│   ├── airprint.py          # IPP + mDNS server (TCP 631 / UDP 5353)
-│   └── relay.py             # Raw print relay (TCP 9100)
+│   ├── airprint.py                  # IPP + mDNS server (TCP 631 / UDP 5353)
+│   └── relay.py                     # Raw print relay (TCP 9100)
 ├── scripts/
-│   ├── install.ps1          # One-shot installer (deps, files, firewall, tasks)
-│   └── uninstall.ps1        # Clean removal
+│   ├── install.ps1                  # Server installer (deps, files, firewall, tasks)
+│   ├── uninstall.ps1                # Clean server removal
+│   └── *.cmd                        # Self-elevating double-click wrappers
+├── client/
+│   ├── Install-BridgePrinter.ps1    # Zero-driver client setup (auto-discovery + Add-Printer -IppURL)
+│   └── *.cmd                        # Double-click install / uninstall launchers
 ├── tools/
-│   └── duplex-helper.html   # Offline manual-duplex PDF splitter
-├── tests/
-│   └── test_ipp_codec.py    # IPP encoder/decoder and attribute tests
+│   └── duplex-helper.html           # Offline manual-duplex PDF splitter
+├── tests/                           # IPP codec, mDNS and job-option unit tests
 ├── docs/
-│   ├── architecture.md      # Protocol flow and design details
-│   └── troubleshooting.md   # Symptoms and fixes collected during development
-├── .github/workflows/ci.yml # Lint + unit tests on every push
+│   ├── architecture.md              # Protocol flow and design details
+│   └── troubleshooting.md           # Symptoms and fixes collected during development
+├── .github/workflows/               # CI (Linux + Windows) and tag release workflow
+├── config.example.json
 ├── CHANGELOG.md
 ├── SECURITY.md
 ├── CONTRIBUTING.md
@@ -278,11 +338,14 @@ python .\src\relay.py         # raw relay
 
 ## Limitations and roadmap
 
-- Jobs are rendered as PDF; `image/urf` / PWG-raster payloads are advertised for
-  discovery but not decoded (iOS and Android both send PDF in practice).
-- A4 / Letter / Legal media sizes are advertised; custom paper sizes are not.
-- One-sided printing only (matches the printer's hardware).
-- Colour and quality options are accepted but rendered at 300 dpi.
+- Jobs are rendered as PDF; `image/urf` is advertised for AirPrint discovery but
+  not decoded (iOS, Android Default Print Service and Windows IPP all send PDF).
+- A4 / Letter / Legal media sizes are advertised; pages are fitted and centred
+  onto the printer's printable area.
+- One-sided printing only (`sides-supported: one-sided`); use the Duplex Helper
+  for manual two-sided printing.
+- `copies` (1–99), monochrome mode and landscape orientation are supported;
+  all pages are rasterised at `print_dpi` (default 300 dpi).
 - Windows only (GDI printing path); a CUPS backend would be a natural port.
 
 ## License

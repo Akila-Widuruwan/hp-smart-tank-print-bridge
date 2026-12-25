@@ -1,0 +1,68 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+import airprint as A  # noqa: E402
+
+
+def _job_groups(copies=None, color_mode=None, orientation=None):
+    g = {}
+    if copies is not None:
+        g["copies"] = [(A.V_INTEGER, copies.to_bytes(4, "big"))]
+    if color_mode is not None:
+        g["print-color-mode"] = [(A.V_KEYWORD, color_mode.encode())]
+    if orientation is not None:
+        g["orientation-requested"] = [(A.V_ENUM, orientation.to_bytes(4, "big"))]
+    return {A.TAG_JOB: g} if g else {}
+
+
+class JobOptionsTests(unittest.TestCase):
+    def test_defaults(self):
+        opts = A.job_options_from_groups({})
+        self.assertEqual(opts, {"copies": 1, "color_mode": "color", "orientation": 3})
+
+    def test_explicit_values(self):
+        opts = A.job_options_from_groups(_job_groups(3, "monochrome", 4))
+        self.assertEqual(opts, {"copies": 3, "color_mode": "monochrome", "orientation": 4})
+
+    def test_clamping_and_invalid_values(self):
+        self.assertEqual(A.normalize_job_options(0)["copies"], 1)
+        self.assertEqual(A.normalize_job_options(500)["copies"], 99)
+        self.assertEqual(A.normalize_job_options("bad")["copies"], 1)
+        self.assertEqual(A.normalize_job_options(1, "sepia")["color_mode"], "color")
+        self.assertEqual(A.normalize_job_options(1, "color", 99)["orientation"], 3)
+
+    def test_store_and_ipp_reporting(self):
+        store = A.JobStore()
+        job = store.create("report.pdf", "application/pdf", "test",
+                           A.job_options_from_groups(_job_groups(4, "monochrome", 4)))
+        self.assertEqual(job["copies"], 4)
+        self.assertEqual(job["color_mode"], "monochrome")
+        self.assertEqual(job["orientation"], 4)
+
+        r = A.IPPResponse(1)
+        r.group(A.TAG_JOB)
+        A.job_attributes_into(r, job, "192.0.2.10:631")
+        data = r.finish()
+        # Find the attribute names in the encoded response
+        for name in (b"copies", b"print-color-mode", b"orientation-requested"):
+            self.assertIn(name, data)
+
+    def test_classify_client(self):
+        self.assertEqual(
+            A.classify_client(["uri-authentication-supported", "media-supported"]),
+            "Windows IPP Class Driver (Microsoft)",
+        )
+        self.assertEqual(
+            A.classify_client(["printer-dns-sd-name", "document-format-details-supported"]),
+            "Android Default Print Service (bips)",
+        )
+        self.assertEqual(
+            A.classify_client(["printer-strings-uri", "uri-authentication-supported"]),
+            "HP Print Service Plugin",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-25
+
+### Added
+
+- **One-click Windows client setup (no driver installation on the second PC)**:
+  `client/Install-BridgePrinter.ps1` + double-click `.cmd` launchers. The script
+  finds the bridge on the LAN by probing TCP 631 in parallel on physical
+  network adapters (immune to multicast filtering and Windows Firewall mDNS
+  restrictions), verifies HTTP reachability, and installs the printer with
+  `Add-Printer -IppURL` using Windows' built-in **Microsoft IPP Class Driver** —
+  no HP driver download, no manual port/driver wizard, no SMB credentials.
+  It also offers to remove legacy TCP 9100 raw printers for the bridge, installs
+  the Duplex Helper with a desktop shortcut, and supports `-Uninstall`,
+  `-BridgeHost`, `-PrinterName` and `-TestPage`. Includes
+  `Uninstall-BridgePrinter.cmd` and self-elevating server `.cmd` wrappers.
+- **Windows IPP Class Driver verified end-to-end**: `Add-Printer -IppURL` +
+  Windows test page (`Validate-Job` → `Create-Job` → chunked `Send-Document`
+  with `application/pdf` → GDI) completes and prints with zero manual driver
+  selection on Windows 11. Windows sends PDF natively.
+- **Job options honoured**: `copies` (1–99), `print-color-mode` (`monochrome`
+  converts pages to grayscale) and `orientation-requested` (`landscape`
+  rotates portrait pages 90°) from `Print-Job`, `Create-Job` and
+  `Send-Document`, and reported back in job attributes.
+- `BRIDGE_VERSION` (1.1.0) shown on the HTTP landing page together with the
+  advertised printer name and IPP URI (also used by client discovery).
+- `classify_client` also fingerprints Windows IPP clients.
+- PowerShell syntax checks on `windows-latest` in CI, tag-driven release
+  packaging workflow, `config.example.json`, issue/PR templates and server
+  `.cmd` wrappers. Public-profile warning during server install.
+
 ### Fixed
 
 - **`Get-Printer-Attributes` now honours `requested-attributes`**: only the

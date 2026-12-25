@@ -69,6 +69,7 @@ BASE = _CFG["base"]
 LOG_PATH = os.path.join(BASE, "airprint.log")
 JOBS_DIR = os.path.join(BASE, "jobs")
 
+BRIDGE_VERSION = "1.1.0"
 PRINTER_NAME = _CFG["printer_name"]
 SERVICE_NAME = _CFG["service_name"]
 HOST_NAME = _CFG["host_name"]
@@ -612,6 +613,9 @@ def job_attributes_into(r, job, host):
     r.int_attr("time-at-completed", job["completed"] or 0, tag=V_INTEGER)
     r.int_attr("job-k-octets", job["size"] // 1024)
     r.int_attr("number-of-documents", 1)
+    r.int_attr("copies", job.get("copies", 1))
+    r.attr(V_KEYWORD, "print-color-mode", job.get("color_mode", "color"))
+    r.int_attr("orientation-requested", job.get("orientation", 3), tag=V_ENUM)
     r.attr(V_KEYWORD, "job-printer-state-message", "")
 
 
@@ -619,13 +623,46 @@ def job_attributes_into(r, job, host):
 # Printing pipeline
 # ---------------------------------------------------------------------------
 
-def print_pdf_bytes(data, job_name):
-    """Render a PDF and print each page through the HP queue using GDI."""
+def normalize_job_options(copies=1, color_mode="color", orientation=3):
+    """Clamp and validate client-supplied job options into safe values."""
+    try:
+        copies = int(copies)
+    except Exception:
+        copies = 1
+    copies = max(1, min(99, copies))
+    if color_mode not in ("color", "monochrome"):
+        color_mode = "color"
+    try:
+        orientation = int(orientation)
+    except Exception:
+        orientation = 3
+    if orientation not in (3, 4, 5, 6):
+        orientation = 3
+    return {"copies": copies, "color_mode": color_mode, "orientation": orientation}
+
+
+def job_options_from_groups(groups):
+    """Extract copies / print-color-mode / orientation-requested from a TAG_JOB group."""
+    kw = groups.get(TAG_JOB, {}) if groups else {}
+    color_mode = g_str(groups, TAG_JOB, "print-color-mode", "color") if kw else "color"
+    orientation = g_int(groups, TAG_JOB, "orientation-requested", 3) if kw else 3
+    copies = g_int(groups, TAG_JOB, "copies", 1) if kw else 1
+    return normalize_job_options(copies, color_mode, orientation)
+
+
+def print_pdf_bytes(data, job_name, copies=1, color_mode="color", orientation=3):
+    """Render a PDF and print each page through the HP queue using GDI.
+
+    Honours copies, print-color-mode (monochrome) and orientation-requested
+    (landscape rotates portrait pages by 90 degrees).
+    """
     import pymupdf
     import win32ui
     import win32con
-    from PIL import Image, ImageWin
+    from PIL import Image, ImageWin, ImageOps
 
+    opts = normalize_job_options(copies, color_mode, orientation)
+    copies, color_mode, orientation = opts["copies"], opts["color_mode"], opts["orientation"]
     doc = pymupdf.open(stream=data, filetype="pdf")
     try:
         if doc.page_count == 0:
@@ -635,20 +672,30 @@ def print_pdf_bytes(data, job_name):
         try:
             horz = hdc.GetDeviceCaps(win32con.HORZRES)
             vert = hdc.GetDeviceCaps(win32con.VERTRES)
-            log("GDI printable area: %dx%d px" % (horz, vert))
+            log("GDI printable area: %dx%d px (copies=%d, color=%s, orientation=%d)" % (
+                horz, vert, copies, color_mode, orientation))
             hdc.StartDoc("AirPrint: %s" % job_name)
-            for idx, page in enumerate(doc):
-                pix = page.get_pixmap(dpi=PRINT_DPI, alpha=False)
-                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                w, h = img.size
-                scale = min(horz / float(w), vert / float(h))
-                dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
-                x = (horz - dw) // 2
-                y = (vert - dh) // 2
-                hdc.StartPage()
-                ImageWin.Dib(img).draw(hdc.GetHandleOutput(), (x, y, x + dw, y + dh))
-                hdc.EndPage()
-                log("  page %d printed (%dx%d -> %dx%d)" % (idx + 1, w, h, dw, dh))
+            total = 0
+            for copy_idx in range(copies):
+                for idx, page in enumerate(doc):
+                    pix = page.get_pixmap(dpi=PRINT_DPI, alpha=False)
+                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    if color_mode == "monochrome":
+                        img = ImageOps.grayscale(img).convert("RGB")
+                    w, h = img.size
+                    if orientation in (4, 5) and h > w:
+                        img = img.transpose(Image.ROTATE_270)
+                        w, h = img.size
+                    scale = min(horz / float(w), vert / float(h))
+                    dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
+                    x = (horz - dw) // 2
+                    y = (vert - dh) // 2
+                    hdc.StartPage()
+                    ImageWin.Dib(img).draw(hdc.GetHandleOutput(), (x, y, x + dw, y + dh))
+                    hdc.EndPage()
+                    total += 1
+                    log("  sheet %d (copy %d page %d) printed (%dx%d -> %dx%d)" % (
+                        total, copy_idx + 1, idx + 1, w, h, dw, dh))
             hdc.EndDoc()
         finally:
             try:
@@ -670,7 +717,8 @@ class JobStore:
         self.next_id = 1
         self.queue = queue.Queue()
 
-    def create(self, name, fmt, host):
+    def create(self, name, fmt, host, options=None):
+        opts = normalize_job_options(**(options or {}))
         with self.lock:
             jid = self.next_id
             self.next_id += 1
@@ -684,6 +732,9 @@ class JobStore:
                 "completed": 0,
                 "size": 0,
                 "host": host,
+                "copies": opts["copies"],
+                "color_mode": opts["color_mode"],
+                "orientation": opts["orientation"],
             }
             self.jobs[jid] = job
             return job
@@ -737,7 +788,8 @@ def worker_loop():
         try:
             head = data[:8]
             if head.startswith(b"%PDF"):
-                print_pdf_bytes(data, job["name"])
+                print_pdf_bytes(data, job["name"], job.get("copies", 1),
+                                job.get("color_mode", "color"), job.get("orientation", 3))
             else:
                 raise RuntimeError("unsupported document data (first bytes: %r)" % head)
             STORE.update(jid, JOB_COMPLETED, "job-completed-successfully")
@@ -780,6 +832,10 @@ def classify_client(requested_attributes):
         return "HP Print Service Plugin"
     if "printer-dns-sd-name" in low and "document-format-details-supported" in low:
         return "Android Default Print Service (bips)"
+    # Windows' inbox Microsoft IPP Class Driver asks for uri-authentication-supported
+    # together with media-col-database / pwg-raster-document-type-supported.
+    if "uri-authentication-supported" in low or "pwg-raster-document-type-supported" in low:
+        return "Windows IPP Class Driver (Microsoft)"
     return None
 
 
@@ -836,7 +892,7 @@ def handle_ipp(data, host_header):
         if not doc.startswith(b"%PDF"):
             log("Print-Job doc not PDF, format=%s first bytes=%r" % (fmt, doc[:8]))
             return resp(ERR_DOC_FORMAT).finish()
-        job = STORE.create(name, "application/pdf", host)
+        job = STORE.create(name, "application/pdf", host, job_options_from_groups(groups))
         STORE.submit(job["id"], doc)
         r = resp(OK)
         r.group(TAG_JOB)
@@ -846,7 +902,7 @@ def handle_ipp(data, host_header):
     if op == OP_CREATE_JOB:
         fmt = g_str(groups, TAG_OPERATION, "document-format", "application/pdf")
         name = g_str(groups, TAG_OPERATION, "job-name", "AirPrint")
-        job = STORE.create(name, fmt, host)
+        job = STORE.create(name, fmt, host, job_options_from_groups(groups))
         r = resp(OK)
         r.group(TAG_JOB)
         job_attributes_into(r, job, host)
@@ -858,6 +914,8 @@ def handle_ipp(data, host_header):
         if job is None:
             return resp(ERR_NOT_FOUND).finish()
         last = g_bool(groups, TAG_OPERATION, "last-document", True)
+        if groups.get(TAG_JOB):
+            job.update(job_options_from_groups(groups))
         doc = req["document"]
         log("Send-Document job=%s last=%s bytes=%d" % (jid, last, len(doc)))
         if doc and not doc.startswith(b"%PDF"):
@@ -979,7 +1037,12 @@ class IPPHandler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             self._send(200, "image/png", ICON_PNG_48)
             return
-        body = ("AirPrint bridge running on %s\n" % local_ip()).encode("utf-8")
+        body = (
+            "AirPrint / IPP bridge v%s running on %s\n"
+            "Printer: %s\n"
+            "IPP URI: http://%s:%d/ipp/print\n"
+            % (BRIDGE_VERSION, local_ip(), SERVICE_NAME, local_ip(), IPP_PORT)
+        ).encode("utf-8")
         self._send(200, "text/plain; charset=utf-8", body)
 
     def do_POST(self):
@@ -1008,6 +1071,9 @@ class ReusableHTTPServer(ThreadingHTTPServer):
         return sock, addr
 
     def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ConnectionResetError):
+            return
         log("HTTP connection error from %s:\n%s" % (client_address[0], traceback.format_exc()))
 
 

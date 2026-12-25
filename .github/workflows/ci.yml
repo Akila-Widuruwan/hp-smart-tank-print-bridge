@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  python-tests:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -24,3 +24,31 @@ jobs:
 
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+
+  windows-scripts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Unit tests on Windows
+        run: python -m unittest discover -s tests -v
+
+      - name: Parse PowerShell scripts
+        shell: powershell
+        run: |
+          $files = Get-ChildItem -Recurse -Include *.ps1 | Select-Object -ExpandProperty FullName
+          foreach ($f in $files) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              Write-Host "Syntax errors in ${f}:"
+              $errors | ForEach-Object { Write-Host $_.Message }
+              exit 1
+            }
+            Write-Host "OK: $f"
+          }

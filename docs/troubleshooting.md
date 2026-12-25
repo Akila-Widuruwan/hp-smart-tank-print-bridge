@@ -200,7 +200,35 @@ phone can reach `http://192.168.8.160:631/` in its browser (it answers
 
 ---
 
-## 8. Useful diagnostics
+## 8. Windows client PC: setup, offline status or missing printer
+
+### Preferred path: zero-driver IPP installer
+
+Run `client\Install-BridgePrinter.cmd` on the second PC. It probes TCP 631 on
+the physical network adapters' `/24` subnets (parallel HTTP `GET /`) and matches
+the bridge's landing page (`AirPrint` / `IPP URI:`), so it works even when Wi-Fi
+access points block multicast mDNS or Windows Firewall drops mDNS replies to
+ephemeral ports.
+
+Then it runs `Add-Printer -IppURL http://<bridge-ip>:631/ipp/print`, which uses
+Windows' inbox **Microsoft IPP Class Driver**. Windows renders pages to PDF and
+sends `Validate-Job` → `Create-Job` → chunked `Send-Document` (UA
+`wPrintWindowsDoc`). You should see `job N COMPLETED` in `airprint.log` seconds
+later.
+
+### Common Windows issues
+
+| Symptom | Fix |
+|---|---|
+| Script says "No print bridge was found on TCP 631" | Confirm the client PC is on the same Wi-Fi subnet (`ipconfig` on both PCs; compare the first three IP octets). Or run `.\Install-BridgePrinter.ps1 -BridgeHost <bridge-ip>`. |
+| HTTP check fails / connection timed out | On the **main** PC, make sure the Wi-Fi network profile is **Private** (`Get-NetConnectionProfile`), not Public — `install.ps1` creates inbound TCP 631 / UDP 5353 rules on the Private profile only. |
+| `Add-Printer -IppURL` fails | Check that `Get-PrinterDriver -Name "Microsoft IPP Class Driver"` exists (Windows 10 1809+ and Windows 11 have it inbox). |
+| Old `192.168.8.x` printer still shows offline / duplicates | Run `Install-BridgePrinter.ps1 -RemoveLegacyRaw` to remove TCP 9100 raw printers pointing at the bridge. |
+| Printer shows Offline in Windows until a job is sent | Windows' WSD-backed IPP port polls printer state periodically; sending a job usually wakes it. Confirm `printer-state` (idle=3) and `printer-is-accepting-jobs` (true) in `airprint.log`. |
+
+---
+
+## 9. Useful diagnostics
 
 ```powershell
 # services / listeners
