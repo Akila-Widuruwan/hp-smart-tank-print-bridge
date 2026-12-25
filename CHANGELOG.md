@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`Get-Printer-Attributes` now honours `requested-attributes`**: only the
+  requested attributes are returned (`all`, `printer-description` or an empty
+  list still return the full set), so strict clients such as Android's Default
+  Print Service receive exactly the attribute set they asked for.
+- **mDNS replies** always use the canonical owner names (never the querier's
+  letter case) and never emit the same record twice in one packet (a record
+  staged as an additional is promoted to an answer instead of being duplicated).
 - **IPv6 (AAAA) host queries**: the responder now answers AAAA queries for its
   host name with an RFC 6762 §6.1 negative response (NSEC listing `A` only)
   instead of staying silent, so dual-stack resolvers (Android's) stop waiting
