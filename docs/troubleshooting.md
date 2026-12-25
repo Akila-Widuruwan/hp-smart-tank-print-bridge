@@ -123,7 +123,59 @@ Chrome/Edge have no "reverse page order" option — that is why the helper exist
 
 ---
 
-## 7. Useful diagnostics
+## 7. Android lists the printer but says "This printer isn't available right now"
+
+The Android print dialog is driven by whichever print service is enabled on the
+phone. Two things commonly break a working bridge:
+
+**A. HP Print Service Plugin (or Mopria) enabled next to Default Print Service**
+
+Tell-tale signs in `airprint.log`:
+
+- `Get-Printer-Attributes` requests asking for 74 / 68 / 1 attributes, including
+  HP-only names such as `hp-color-working-spaces-supported`, `pdf-fit-to-page-*`,
+  `job-password-*`, `printer-strings-uri` — that is the HP plugin, not Android's
+  Default Print Service (`wPrintAndroid`, 34 attributes).
+- mDNS queries from the phone for `_pdl-datastream._tcp.local` and
+  `_privet._tcp.local` — the HP plugin's discovery types (Default Print Service
+  only browses `_ipp._tcp` and `_ipps._tcp`).
+
+Default Print Service deliberately hides its own entry for a printer when another
+enabled print service claims the same IP, so the list ends up showing the HP
+plugin's entry; the HP plugin expects HP-specific behaviour and reports the
+generic IPP responder as unavailable.
+
+**Fix:** Settings → Connected devices → Connection & sharing → Printing → turn
+**off** HP Print Service Plugin (or uninstall it) and keep **Default Print
+Service** on.
+
+**B. Stale manual printer entries**
+
+An entry named after an IP address (e.g. `192.168.8.160`) comes from
+*Add printer → Add by IP*. It pins one URI and never follows mDNS, so it shows
+as unavailable when the path or port differs. Remove it (Default Print Service →
+⋮ → **Remove printer**) and let mDNS discovery add `HP Smart Tank 520 (AKIZZZ)`.
+
+**What the bridge must get right for Default Print Service** (all verified in
+`tests/`):
+
+| Requirement | Why |
+|---|---|
+| TXT `rp=ipp/print`, IPv4 `A` record only | bips rejects services without `rp` or with an IPv6 host |
+| TXT `UUID=<uuid>` equals IPP `printer-uuid=urn:uuid:<uuid>` | `CapabilitiesCache` drops the printer on UUID mismatch |
+| `printer-dns-sd-name` as `nameWithoutLanguage` (0x42) | bips reads the name with `IPP_TAG_NAME` |
+| `marker-colors` as `nameWithoutLanguage` (0x42) | bips only keeps the marker set when every `marker-*` matches its expected tag and count |
+| `application/pdf` in `document-format-supported` (and no PCLm/PWG) | makes bips send the PDF as-is instead of rendering PCLm/PWG raster |
+| full TTL (120 s) on legacy unicast mDNS replies | short TTLs make bips expire and re-add the printer non-stop |
+| fast `Get-Printer-Attributes` response (< 500 ms) | bips' first capability pass times out at 500 ms and retries after 8 s |
+
+If the printer still fails after disabling the HP plugin, check the log for
+`ua=wPrintAndroid` lines and the `-> N bytes in X ms` timing, and note the exact
+time of the attempt.
+
+---
+
+## 8. Useful diagnostics
 
 ```powershell
 # services / listeners

@@ -119,6 +119,32 @@ class PrinterAttributesTests(unittest.TestCase):
                    airprint.OP_GET_JOB_ATTRIBUTES, airprint.OP_CANCEL_JOB):
             self.assertIn(op, ops)
 
+    def test_printer_dns_sd_name_uses_name_tag(self):
+        """Android's Default Print Service looks this up as IPP_TAG_NAME (0x42)."""
+        tag, value = self.attrs["printer-dns-sd-name"][0]
+        self.assertEqual(tag, airprint.V_NAME)
+        self.assertEqual(value.decode(), airprint.SERVICE_NAME)
+
+    def test_printer_icons_point_at_served_pngs(self):
+        icons = self.attrs["printer-icons"]
+        self.assertEqual(len(icons), 2)
+        for tag, value in icons:
+            self.assertEqual(tag, airprint.V_URI)
+            self.assertTrue(value.decode().startswith("http://192.168.1.10:631/icon-"))
+        self.assertEqual(airprint.ICON_PNG_48[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(airprint.ICON_PNG_128[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_marker_sets_are_consistent(self):
+        """bips only shows ink levels when every marker 1setOf has the same count
+        and marker-colors carries IPP_TAG_NAME."""
+        counts = set()
+        for name in ("marker-names", "marker-types", "marker-colors",
+                     "marker-levels", "marker-high-levels", "marker-low-levels"):
+            counts.add(len(self.attrs[name]))
+        self.assertEqual(counts, {4})
+        for tag, _ in self.attrs["marker-colors"]:
+            self.assertEqual(tag, airprint.V_NAME)
+
     def test_media_collection_is_well_formed(self):
         """Walk the raw bytes and make sure collections are balanced."""
         data = self.data

@@ -22,18 +22,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and use the IPv4 address.
 - **Android discovery** ("printer isn't available right now"): the mDNS responder
   now follows RFC 6762 §6.7 for queries from a non-5353 source port — legacy
-  unicast replies echo the question, copy the query ID, use a 10 s TTL and no
-  cache-flush bit — and replies to QU-bit queries are sent both multicast and
-  unicast. Unknown service types (e.g. `_ipps._tcp`) are no longer answered.
-- **Diagnostics**: `airprint.log` now records every TCP connection and raw HTTP
-  request line, so clients that fail before sending an IPP request are visible.
+  unicast replies echo the question, copy the query ID and carry no cache-flush
+  bit — and replies to QU-bit queries are sent both multicast and unicast.
+  Legacy replies keep the full `DNS_TTL` (120 s): a short TTL made Android's
+  print service drop and re-add the printer continuously. Unknown service types
+  (e.g. `_ipps._tcp`) are no longer answered.
+- **Attribute tags Android's Default Print Service requires**:
+  `printer-dns-sd-name` is now `nameWithoutLanguage` (`0x42`, previously
+  `textWithoutLanguage`), so bips reads the real printer name instead of falling
+  back to `printer-info`; `marker-colors` uses `nameWithoutLanguage` (`0x42`),
+  which is the tag bips' native parser looks up — otherwise it discards the
+  whole marker set.
+- **Diagnostics**: `airprint.log` records every TCP connection, raw HTTP request
+  line, the client `User-Agent` (e.g. `wPrintAndroid` for Default Print Service)
+  and the IPP response time in milliseconds; mDNS reply lines list the queried
+  names and the records actually answered.
 
 ### Added
 
+- `printer-icons`: a `1setOf` URI attribute pointing at `/icon-128.png` and
+  `/icon-48.png`, which the bridge now serves (embedded PNGs, no extra files).
 - `tests/test_mdns.py`: unit tests for legacy unicast replies, QU-bit handling,
   subtype PTR target and TXT record encoding.
 - Printer attributes requested by Android's Default Print Service:
   `printer-uuid`, `printer-device-id` and `document-format-details-supported`.
+- `docs/troubleshooting.md` §8: Android "printer isn't available right now"
+  (conflicting print services, stale manual entries, capability-fetch rules).
 
 ## [1.0.0] - 2026-12-25
 

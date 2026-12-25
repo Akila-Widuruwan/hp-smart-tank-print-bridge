@@ -26,6 +26,7 @@ overridden with environment variables:
 Log file: <install dir>\\airprint.log
 """
 
+import base64
 import os
 import re
 import sys
@@ -74,6 +75,80 @@ HOST_NAME = _CFG["host_name"]
 IPP_PORT = 631
 SERVICE_UUID = _CFG["uuid"]
 PRINT_DPI = _CFG["dpi"]
+
+# Small printer glyph served at /icon-48.png and /icon-128.png and advertised in
+# the IPP ``printer-icons`` attribute (embedded so deployment stays single-file).
+ICON_PNG_48 = base64.b64decode(
+    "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"
+)
+ICON_PNG_128 = base64.b64decode(
+    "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"
+)
 
 _log_lock = threading.Lock()
 
@@ -381,10 +456,15 @@ def build_printer_attributes(reqid, host, status=OK, major=1, minor=1, allow=Non
     r.attr(V_TEXT, "printer-location", "")
     r.attr(V_TEXT, "printer-info", "HP Smart Tank 520 via AKIZZZ")
     r.attr(V_TEXT, "printer-make-and-model", "HP Smart Tank 520_540 series")
-    r.attr(V_TEXT, "printer-dns-sd-name", SERVICE_NAME)
+    # IPP spec: printer-dns-sd-name is nameWithoutLanguage (0x42), not text.
+    # Android's Default Print Service looks it up with IPP_TAG_NAME.
+    r.attr(V_NAME, "printer-dns-sd-name", SERVICE_NAME)
     r.attr(V_URI, "printer-uuid", "urn:uuid:%s" % SERVICE_UUID)
     r.attr(V_TEXT, "printer-device-id", "MFG:HP;MDL:Smart Tank 520 series;CMD:PDF,URF;")
     r.attr(V_URI, "printer-more-info", "http://%s/" % host)
+    # printer-icons is a 1setOf URI; Android / Mopria style clients request it.
+    for icon in ("icon-128.png", "icon-48.png"):
+        r.attr(V_URI, "printer-icons", "http://%s/%s" % (host, icon))
     r.int_attr("printer-state", 3, tag=V_ENUM)
     r.attr(V_KEYWORD, "printer-state-reasons", "none")
     r.attr(V_TEXT, "printer-state-message", "")
@@ -505,7 +585,10 @@ def build_printer_attributes(reqid, host, status=OK, major=1, minor=1, allow=Non
     for v in ("ink", "ink", "ink", "ink"):
         r.attr(V_KEYWORD, "marker-types", v)
     for v in ("#000000", "#00FFFF", "#FF00FF", "#FFFF00"):
-        r.attr(V_TEXT, "marker-colors", v)
+        # marker-colors is octetString in the PWG spec, but Android's bips parser
+        # only accepts it as nameWithoutLanguage (IPP_TAG_NAME) and silently
+        # drops the whole marker set otherwise.
+        r.attr(V_NAME, "marker-colors", v)
     for v in (100, 100, 100, 100):
         r.int_attr("marker-levels", v)
     for v in (100, 100, 100, 100):
@@ -867,13 +950,23 @@ class IPPHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/icon-48.png", "/icon-128.png"):
+            body = ICON_PNG_48 if path.endswith("48.png") else ICON_PNG_128
+            self._send(200, "image/png", body)
+            return
+        if path == "/favicon.ico":
+            self._send(200, "image/png", ICON_PNG_48)
+            return
         body = ("AirPrint bridge running on %s\n" % local_ip()).encode("utf-8")
         self._send(200, "text/plain; charset=utf-8", body)
 
     def do_POST(self):
-        log("HTTP request from %s: %s %s (len=%s, te=%s)" % (
-            self.address_string(), self.command, self.path,
-            self.headers.get("Content-Length"), self.headers.get("Transfer-Encoding")))
+        started = time.time()
+        ua = self.headers.get("User-Agent") or "-"
+        log("HTTP request from %s:%d: %s %s (len=%s, te=%s, ua=%s)" % (
+            self.address_string(), self.client_address[1], self.command, self.path,
+            self.headers.get("Content-Length"), self.headers.get("Transfer-Encoding"), ua))
         body = self._read_body()
         try:
             resp = handle_ipp(body, self.headers.get("Host"))
@@ -881,6 +974,7 @@ class IPPHandler(BaseHTTPRequestHandler):
             log("IPP handler crashed:\n" + traceback.format_exc())
             resp = IPPResponse(1, ERR_INTERNAL).finish()
         self._send(200, "application/ipp", resp)
+        log("  -> %d bytes in %.0f ms (ua=%s)" % (len(resp), (time.time() - started) * 1000.0, ua))
 
 
 class ReusableHTTPServer(ThreadingHTTPServer):
@@ -1171,8 +1265,9 @@ class MDNSResponder(threading.Thread):
         now = time.time()
         if now - self._last_log.get(key, 0) > 20:
             self._last_log[key] = now
-            log("mDNS reply to %s:%d for %s (%d answers, %d additional, %s)" % (
-                addr[0], addr[1], questions[0][0], len(answers), len(additionals),
+            asked = ", ".join(q[0] for q in questions)
+            log("mDNS reply to %s:%d for [%s] (%d answers, %d additional, %s)" % (
+                addr[0], addr[1], asked, len(answers), len(additionals),
                 "legacy unicast" if legacy else ("multicast+unicast" if want_unicast else "multicast")))
         if legacy:
             # RFC 6762 s6.7 legacy unicast response: copy query ID, echo questions
