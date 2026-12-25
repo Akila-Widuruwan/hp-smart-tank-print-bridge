@@ -1,0 +1,1166 @@
+#!/usr/bin/env python3
+"""
+AirPrint / IPP bridge for a USB-only printer attached to a Windows PC.
+
+What it does
+------------
+* Runs an IPP print server on TCP 631 (AirPrint / IPP Everywhere compatible)
+  that accepts print jobs from iOS / iPadOS and Android devices.
+* Advertises itself on the LAN with a hand-rolled mDNS / DNS-SD responder
+  (``_ipp._tcp`` plus the ``_universal._sub._ipp._tcp`` AirPrint subtype).
+* Renders received PDF pages with PyMuPDF and prints them through the local
+  Windows print queue with GDI, which works with HP V4 drivers that reject
+  raw print data.
+
+Configuration
+-------------
+Settings are read from ``<install dir>\\config.json`` (optional) and can be
+overridden with environment variables:
+
+    PRINTBRIDGE_DIR      working directory        (default: C:\\ProgramData\\PrintRelay)
+    PRINTBRIDGE_PRINTER  Windows print queue name (default: HP Smart Tank 520_540 series)
+    PRINTBRIDGE_NAME     Bonjour service name     (default: HP Smart Tank 520 (AKIZZZ))
+    PRINTBRIDGE_HOST     mDNS host name           (default: akizzz-airprint.local.)
+    PRINTBRIDGE_DPI      PDF rasterisation DPI    (default: 300)
+
+Log file: <install dir>\\airprint.log
+"""
+
+import os
+import re
+import sys
+import json
+import time
+import queue
+import socket
+import struct
+import subprocess
+import threading
+import traceback
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def _load_config():
+    base = os.environ.get("PRINTBRIDGE_DIR", r"C:\ProgramData\PrintRelay")
+    cfg = {}
+    try:
+        with open(os.path.join(base, "config.json"), "r", encoding="utf-8") as f:
+            cfg = json.load(f) or {}
+    except Exception:
+        cfg = {}
+
+    def pick(env, key, default):
+        return os.environ.get(env) or cfg.get(key) or default
+
+    return {
+        "base": base,
+        "printer_name": pick("PRINTBRIDGE_PRINTER", "printer_name", "HP Smart Tank 520_540 series"),
+        "service_name": pick("PRINTBRIDGE_NAME", "service_name", "HP Smart Tank 520 (AKIZZZ)"),
+        "host_name": pick("PRINTBRIDGE_HOST", "host_name", "akizzz-airprint.local."),
+        "uuid": pick("PRINTBRIDGE_UUID", "uuid", "6c1f7a52-3f0e-4d0e-9d0b-2f5a7c9e1a10"),
+        "dpi": int(pick("PRINTBRIDGE_DPI", "print_dpi", 300)),
+    }
+
+
+_CFG = _load_config()
+BASE = _CFG["base"]
+LOG_PATH = os.path.join(BASE, "airprint.log")
+JOBS_DIR = os.path.join(BASE, "jobs")
+
+PRINTER_NAME = _CFG["printer_name"]
+SERVICE_NAME = _CFG["service_name"]
+HOST_NAME = _CFG["host_name"]
+IPP_PORT = 631
+SERVICE_UUID = _CFG["uuid"]
+PRINT_DPI = _CFG["dpi"]
+
+_log_lock = threading.Lock()
+
+
+def log(msg):
+    try:
+        os.makedirs(BASE, exist_ok=True)
+        with _log_lock:
+            try:
+                if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 2 * 1024 * 1024:
+                    os.replace(LOG_PATH, LOG_PATH + ".old")
+            except Exception:
+                pass
+            with open(LOG_PATH, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# IPP constants
+# ---------------------------------------------------------------------------
+
+# delimiter tags
+TAG_OPERATION = 0x01
+TAG_JOB = 0x02
+TAG_END = 0x03
+TAG_PRINTER = 0x04
+
+# value tags
+V_UNSUPPORTED = 0x10
+V_UNKNOWN = 0x12
+V_NOVALUE = 0x13
+V_INTEGER = 0x21
+V_BOOLEAN = 0x22
+V_ENUM = 0x23
+V_DATETIME = 0x31
+V_RESOLUTION = 0x32
+V_RANGE = 0x33
+V_TEXT = 0x41
+V_NAME = 0x42
+V_KEYWORD = 0x44
+V_URI = 0x45
+V_CHARSET = 0x47
+V_NATURAL_LANG = 0x48
+V_MIME = 0x49
+
+# operations
+OP_PRINT_JOB = 0x0002
+OP_VALIDATE_JOB = 0x0004
+OP_CREATE_JOB = 0x0005
+OP_SEND_DOCUMENT = 0x0006
+OP_CANCEL_JOB = 0x0008
+OP_GET_JOB_ATTRIBUTES = 0x0009
+OP_GET_JOBS = 0x000A
+OP_GET_PRINTER_ATTRIBUTES = 0x000B
+OP_CLOSE_JOB = 0x003B
+OP_IDENTIFY_PRINTER = 0x003C
+
+# job states
+JOB_PENDING = 3
+JOB_PROCESSING = 5
+JOB_CANCELED = 7
+JOB_ABORTED = 8
+JOB_COMPLETED = 9
+
+# status codes
+OK = 0x0000
+ERR_BAD_REQUEST = 0x0400
+ERR_NOT_FOUND = 0x0406
+ERR_DOC_FORMAT = 0x0409
+ERR_OPERATION_NOT_SUPPORTED = 0x0501
+ERR_INTERNAL = 0x0500
+
+
+def _wifi_ip():
+    """Ask Windows for the Wi-Fi adapter's IPv4 address (most reliable)."""
+    try:
+        out = subprocess.run(
+            ["netsh", "interface", "ip", "show", "addresses", "Wi-Fi"],
+            capture_output=True, text=True, timeout=5, errors="ignore",
+        ).stdout
+        m = re.search(r"IP Address:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", out)
+        if m and not m.group(1).startswith("169.254."):
+            return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
+def local_ip():
+    """This PC's LAN address: prefer the Wi-Fi adapter (where the iPhone is)."""
+    ip = _wifi_ip()
+    if ip:
+        return ip
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.5)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+            return ip
+    except Exception:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip.startswith("192.168.") or ip.startswith("10.") or ip.startswith("172."):
+                return ip
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+# ---------------------------------------------------------------------------
+# IPP request parsing
+# ---------------------------------------------------------------------------
+
+def parse_ipp(data):
+    if len(data) < 8:
+        raise ValueError("IPP message too short")
+    major, minor = data[0], data[1]
+    op = int.from_bytes(data[2:4], "big")
+    reqid = int.from_bytes(data[4:8], "big")
+    pos = 8
+    groups = {}
+    cur = None
+    last_name = None
+    n = len(data)
+    while pos < n:
+        tag = data[pos]
+        pos += 1
+        if tag == TAG_END:
+            break
+        if tag < 0x10:  # delimiter tag
+            cur = tag
+            groups.setdefault(cur, {})
+            last_name = None
+            continue
+        if cur is None:
+            raise ValueError("attribute before group tag")
+        if pos + 2 > n:
+            break
+        nlen = int.from_bytes(data[pos:pos + 2], "big")
+        pos += 2
+        name = data[pos:pos + nlen].decode("utf-8", "replace")
+        pos += nlen
+        if pos + 2 > n:
+            break
+        vlen = int.from_bytes(data[pos:pos + 2], "big")
+        pos += 2
+        val = data[pos:pos + vlen]
+        pos += vlen
+        if nlen:
+            last_name = name
+            groups[cur].setdefault(name, []).append((tag, val))
+        elif last_name:
+            groups[cur].setdefault(last_name, []).append((tag, val))
+    return {
+        "major": major,
+        "minor": minor,
+        "op": op,
+        "reqid": reqid,
+        "groups": groups,
+        "document": data[pos:],
+    }
+
+
+def g_str(groups, group, name, default=None):
+    try:
+        tag, val = groups[group][name][0]
+        if tag in (V_NOVALUE, V_UNKNOWN, V_UNSUPPORTED):
+            return default
+        return val.decode("utf-8", "replace")
+    except Exception:
+        return default
+
+
+def g_int(groups, group, name, default=None):
+    try:
+        tag, val = groups[group][name][0]
+        if len(val) == 4:
+            return int.from_bytes(val, "big", signed=True)
+        return default
+    except Exception:
+        return default
+
+
+def g_bool(groups, group, name, default=False):
+    try:
+        tag, val = groups[group][name][0]
+        return val[:1] == b"\x01"
+    except Exception:
+        return default
+
+
+# ---------------------------------------------------------------------------
+# IPP response building
+# ---------------------------------------------------------------------------
+
+class IPPResponse:
+    def __init__(self, reqid, status=OK, major=1, minor=1):
+        self._last_name = None
+        self.buf = bytearray()
+        self.buf += bytes([major, minor])
+        self.buf += status.to_bytes(2, "big")
+        self.buf += reqid.to_bytes(4, "big")
+        self.group(TAG_OPERATION)
+        self.attr(V_CHARSET, "attributes-charset", b"utf-8")
+        self.attr(V_NATURAL_LANG, "attributes-natural-language", b"en")
+
+    def group(self, tag):
+        self.buf.append(tag)
+        self._last_name = None
+
+    def attr(self, tag, name, value):
+        # IPP 1setOf encoding: subsequent values of the same attribute carry no name
+        nb = b"" if name == self._last_name else name.encode("utf-8")
+        self._last_name = name
+        vb = value if isinstance(value, (bytes, bytearray)) else str(value).encode("utf-8")
+        self.buf += bytes([tag])
+        self.buf += len(nb).to_bytes(2, "big")
+        self.buf += nb
+        self.buf += len(vb).to_bytes(2, "big")
+        self.buf += vb
+
+    def int_attr(self, name, value, tag=V_INTEGER):
+        self.attr(tag, name, int(value).to_bytes(4, "big", signed=True))
+
+    def bool_attr(self, name, value):
+        self.attr(V_BOOLEAN, name, b"\x01" if value else b"\x00")
+
+    def range_attr(self, name, lo, hi):
+        self.attr(V_RANGE, name, int(lo).to_bytes(4, "big") + int(hi).to_bytes(4, "big"))
+
+    def res_attr(self, name, x, y):
+        self.attr(V_RESOLUTION, name, int(x).to_bytes(4, "big") + int(y).to_bytes(4, "big") + b"\x03")
+
+    def datetime_attr(self, name, ts=None):
+        t = time.localtime(ts)
+        val = (int(t.tm_year).to_bytes(2, "big") + bytes([t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec])
+               + b"\x00" + b"+" + b"\x00" + b"\x00")
+        self.attr(V_DATETIME, name, val)
+
+    def _member_name(self, mname):
+        mb = mname.encode("utf-8")
+        self.buf += bytes([0x4A]) + (0).to_bytes(2, "big") + len(mb).to_bytes(2, "big") + mb
+
+    def collection_attr(self, name, members):
+        """members: list of (member_name, tag, value). value may be a list for a nested collection."""
+        nb = name.encode("utf-8")
+        self.buf += bytes([0x34]) + len(nb).to_bytes(2, "big") + nb + (0).to_bytes(2, "big")
+        for mname, tag, mval in members:
+            self._member_name(mname)
+            if isinstance(mval, list):
+                self.collection_attr("", mval)
+            else:
+                if isinstance(mval, (bytes, bytearray)):
+                    vb = bytes(mval)
+                elif isinstance(mval, str):
+                    vb = mval.encode("utf-8")
+                else:
+                    vb = int(mval).to_bytes(4, "big", signed=True)
+                self.buf += bytes([tag]) + (0).to_bytes(2, "big") + len(vb).to_bytes(2, "big") + vb
+        self.buf += bytes([0x37]) + (0).to_bytes(2, "big") + (0).to_bytes(2, "big")
+        self._last_name = None
+
+    def finish(self):
+        self.buf.append(TAG_END)
+        return bytes(self.buf)
+
+
+def _media_col_members():
+    return [
+        ("media-size", None, [("x-dimension", V_INTEGER, 21000), ("y-dimension", V_INTEGER, 29700)]),
+        ("media-bottom-margin", V_INTEGER, 0),
+        ("media-left-margin", V_INTEGER, 0),
+        ("media-right-margin", V_INTEGER, 0),
+        ("media-top-margin", V_INTEGER, 0),
+        ("media-source", V_KEYWORD, "main"),
+        ("media-type", V_KEYWORD, "stationery"),
+    ]
+
+
+def build_printer_attributes(reqid, host, status=OK, major=1, minor=1):
+    r = IPPResponse(reqid, status, major, minor)
+    r.group(TAG_PRINTER)
+    r.attr(V_URI, "printer-uri-supported", "ipp://%s/ipp/print" % host)
+    r.attr(V_KEYWORD, "uri-security-supported", "none")
+    r.attr(V_KEYWORD, "uri-authentication-supported", "none")
+    r.attr(V_NAME, "printer-name", SERVICE_NAME)
+    r.attr(V_TEXT, "printer-location", "")
+    r.attr(V_TEXT, "printer-info", "HP Smart Tank 520 via AKIZZZ")
+    r.attr(V_TEXT, "printer-make-and-model", "HP Smart Tank 520_540 series")
+    r.attr(V_TEXT, "printer-dns-sd-name", SERVICE_NAME)
+    r.attr(V_URI, "printer-more-info", "http://%s/" % host)
+    r.int_attr("printer-state", 3, tag=V_ENUM)
+    r.attr(V_KEYWORD, "printer-state-reasons", "none")
+    r.attr(V_TEXT, "printer-state-message", "")
+    now = int(time.time())
+    r.datetime_attr("printer-current-time", now)
+    r.int_attr("printer-config-change-time", 1000)
+    r.int_attr("printer-state-change-time", 1000)
+    r.datetime_attr("printer-config-change-date-time", now)
+    r.datetime_attr("printer-state-change-date-time", now)
+    for v in ("1.1", "2.0"):
+        r.attr(V_KEYWORD, "ipp-versions-supported", v)
+    for op in (OP_PRINT_JOB, OP_VALIDATE_JOB, OP_CREATE_JOB, OP_SEND_DOCUMENT,
+               OP_CANCEL_JOB, OP_GET_JOB_ATTRIBUTES, OP_GET_JOBS,
+               OP_GET_PRINTER_ATTRIBUTES, OP_CLOSE_JOB, OP_IDENTIFY_PRINTER):
+        r.int_attr("operations-supported", op, tag=V_ENUM)
+    r.bool_attr("multiple-document-jobs-supported", True)
+    r.attr(V_CHARSET, "charset-configured", "utf-8")
+    for v in ("utf-8", "us-ascii"):
+        r.attr(V_CHARSET, "charset-supported", v)
+    r.attr(V_NATURAL_LANG, "natural-language-configured", "en")
+    for v in ("en", "en-us"):
+        r.attr(V_NATURAL_LANG, "generated-natural-language-supported", v)
+    r.attr(V_MIME, "document-format-default", "application/pdf")
+    for v in ("application/pdf", "image/urf", "application/octet-stream"):
+        r.attr(V_MIME, "document-format-supported", v)
+    r.bool_attr("printer-is-accepting-jobs", True)
+    r.int_attr("queued-job-count", 0)
+    r.attr(V_KEYWORD, "pdl-override-supported", "attempted")
+    r.bool_attr("color-supported", True)
+    r.range_attr("copies-supported", 1, 99)
+    r.int_attr("copies-default", 1)
+    r.attr(V_KEYWORD, "sides-default", "one-sided")
+    r.attr(V_KEYWORD, "sides-supported", "one-sided")
+    for v in ("iso_a4_210x297mm", "na_letter_8.5x11in", "na_legal_8.5x14in"):
+        r.attr(V_KEYWORD, "media-supported", v)
+    r.attr(V_KEYWORD, "media-default", "iso_a4_210x297mm")
+    r.attr(V_KEYWORD, "media-ready", "iso_a4_210x297mm")
+    r.collection_attr("media-col-default", _media_col_members())
+    r.collection_attr("media-col-ready", _media_col_members())
+    r.collection_attr("media-col-database", _media_col_members())
+    for m in ("media-bottom-margin", "media-left-margin", "media-right-margin", "media-top-margin",
+              "media-size", "media-source", "media-type"):
+        r.attr(V_KEYWORD, "media-col-supported", m)
+    r.int_attr("media-bottom-margin-supported", 0)
+    r.int_attr("media-left-margin-supported", 0)
+    r.int_attr("media-right-margin-supported", 0)
+    r.int_attr("media-top-margin-supported", 0)
+    r.res_attr("printer-resolution-default", PRINT_DPI, PRINT_DPI)
+    r.res_attr("printer-resolution-supported", PRINT_DPI, PRINT_DPI)
+    r.res_attr("printer-resolution-supported", 600, 600)
+    r.int_attr("print-quality-default", 4, tag=V_ENUM)
+    for v in (3, 4, 5):
+        r.int_attr("print-quality-supported", v, tag=V_ENUM)
+    r.int_attr("orientation-requested-default", 3, tag=V_ENUM)
+    for v in (3, 4, 5, 6):
+        r.int_attr("orientation-requested-supported", v, tag=V_ENUM)
+    for v in ("V1.4", "CP1", "IS1", "W8", "SRGB24", "RS300", "RS600", "DM1"):
+        r.attr(V_KEYWORD, "urf-supported", v)
+    r.res_attr("pwg-raster-document-resolution-supported", 300, 300)
+    r.res_attr("pwg-raster-document-resolution-supported", 600, 600)
+    for v in ("sgray8", "srgb24"):
+        r.attr(V_KEYWORD, "pwg-raster-document-type-supported", v)
+    r.attr(V_KEYWORD, "pwg-raster-document-sheet-back", "normal")
+    r.int_attr("printer-uptime", 1000)
+    r.attr(V_KEYWORD, "compression-supported", "none")
+    for v in ("copies", "media", "media-col", "sides", "print-quality", "orientation-requested",
+              "printer-resolution", "document-format", "output-bin", "multiple-document-handling"):
+        r.attr(V_KEYWORD, "job-creation-attributes-supported", v)
+    for v in ("completed", "not-completed", "all"):
+        r.attr(V_KEYWORD, "which-jobs-supported", v)
+    r.bool_attr("job-ids-supported", True)
+    r.attr(V_KEYWORD, "identify-actions-default", "none")
+    for v in ("display", "sound"):
+        r.attr(V_KEYWORD, "identify-actions-supported", v)
+    r.attr(V_KEYWORD, "printer-kind", "document")
+    r.attr(V_KEYWORD, "printer-kind", "photo")
+    # --- attributes iOS explicitly queries on the job-template fetch ---
+    for v in ("attributes-charset", "attributes-natural-language", "printer-uri", "job-name", "document-format"):
+        r.attr(V_KEYWORD, "printer-mandatory-job-attributes", v)
+    for v in ("main", "auto"):
+        r.attr(V_KEYWORD, "media-source-supported", v)
+    for v in ("stationery", "photographic", "envelope"):
+        r.attr(V_KEYWORD, "media-type-supported", v)
+    r.attr(V_KEYWORD, "print-color-mode-default", "color")
+    for v in ("color", "monochrome", "auto"):
+        r.attr(V_KEYWORD, "print-color-mode-supported", v)
+    r.attr(V_KEYWORD, "print-scaling-default", "auto")
+    for v in ("auto", "fit", "fill", "none"):
+        r.attr(V_KEYWORD, "print-scaling-supported", v)
+    r.attr(V_KEYWORD, "output-bin-default", "face-down")
+    r.attr(V_KEYWORD, "output-bin-supported", "face-down")
+    r.int_attr("finishings-default", 3, tag=V_ENUM)
+    r.int_attr("finishings-supported", 3, tag=V_ENUM)
+    r.bool_attr("job-account-id-supported", False)
+    r.int_attr("document-password-supported", 0)
+    r.range_attr("pdf-k-octets-supported", 0, 1048576)
+    r.attr(V_KEYWORD, "jpeg-features-supported", "none")
+    r.range_attr("jpeg-k-octets-supported", 0, 0)
+    r.range_attr("jpeg-x-dimension-supported", 0, 0)
+    r.range_attr("jpeg-y-dimension-supported", 0, 0)
+    # input tray (1setOf collection)
+    r.collection_attr("printer-input-tray", [
+        ("input-tray-component", V_KEYWORD, "main"),
+        ("media-name", V_NAME, "iso_a4_210x297mm"),
+        ("media-type", V_KEYWORD, "stationery"),
+        ("media-color", V_KEYWORD, "white"),
+        ("input-tray-level", V_INTEGER, 100),
+        ("input-tray-level-percent", V_INTEGER, 100),
+    ])
+    # ink supplies (marker-* attributes iOS asks for)
+    for v in ("Black", "Cyan", "Magenta", "Yellow"):
+        r.attr(V_NAME, "marker-names", v)
+    for v in ("ink", "ink", "ink", "ink"):
+        r.attr(V_KEYWORD, "marker-types", v)
+    for v in ("#000000", "#00FFFF", "#FF00FF", "#FFFF00"):
+        r.attr(V_TEXT, "marker-colors", v)
+    for v in (100, 100, 100, 100):
+        r.int_attr("marker-levels", v)
+    for v in (100, 100, 100, 100):
+        r.int_attr("marker-high-levels", v)
+    for v in (5, 5, 5, 5):
+        r.int_attr("marker-low-levels", v)
+    return r.finish()
+
+
+def job_attributes_into(r, job, host):
+    r.attr(V_URI, "job-uri", "ipp://%s/jobs/%d" % (host, job["id"]))
+    r.int_attr("job-id", job["id"])
+    r.int_attr("job-state", job["state"], tag=V_ENUM)
+    r.attr(V_KEYWORD, "job-state-reasons", job["reasons"])
+    r.attr(V_NAME, "job-name", job["name"])
+    r.attr(V_MIME, "document-format", job["format"])
+    r.attr(V_URI, "job-printer-uri", "ipp://%s/ipp/print" % host)
+    r.int_attr("job-priority", 50)
+    r.int_attr("time-at-creation", job["created"], tag=V_INTEGER)
+    r.int_attr("time-at-processing", job["created"], tag=V_INTEGER)
+    r.int_attr("time-at-completed", job["completed"] or 0, tag=V_INTEGER)
+    r.int_attr("job-k-octets", job["size"] // 1024)
+    r.int_attr("number-of-documents", 1)
+    r.attr(V_KEYWORD, "job-printer-state-message", "")
+
+
+# ---------------------------------------------------------------------------
+# Printing pipeline
+# ---------------------------------------------------------------------------
+
+def print_pdf_bytes(data, job_name):
+    """Render a PDF and print each page through the HP queue using GDI."""
+    import pymupdf
+    import win32ui
+    import win32con
+    from PIL import Image, ImageWin
+
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        if doc.page_count == 0:
+            raise RuntimeError("PDF has no pages")
+        hdc = win32ui.CreateDC()
+        hdc.CreatePrinterDC(PRINTER_NAME)
+        try:
+            horz = hdc.GetDeviceCaps(win32con.HORZRES)
+            vert = hdc.GetDeviceCaps(win32con.VERTRES)
+            log("GDI printable area: %dx%d px" % (horz, vert))
+            hdc.StartDoc("AirPrint: %s" % job_name)
+            for idx, page in enumerate(doc):
+                pix = page.get_pixmap(dpi=PRINT_DPI, alpha=False)
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                w, h = img.size
+                scale = min(horz / float(w), vert / float(h))
+                dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
+                x = (horz - dw) // 2
+                y = (vert - dh) // 2
+                hdc.StartPage()
+                ImageWin.Dib(img).draw(hdc.GetHandleOutput(), (x, y, x + dw, y + dh))
+                hdc.EndPage()
+                log("  page %d printed (%dx%d -> %dx%d)" % (idx + 1, w, h, dw, dh))
+            hdc.EndDoc()
+        finally:
+            try:
+                hdc.DeleteDC()
+            except Exception:
+                pass
+    finally:
+        doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Job store and worker
+# ---------------------------------------------------------------------------
+
+class JobStore:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.jobs = {}
+        self.next_id = 1
+        self.queue = queue.Queue()
+
+    def create(self, name, fmt, host):
+        with self.lock:
+            jid = self.next_id
+            self.next_id += 1
+            job = {
+                "id": jid,
+                "name": name or ("AirPrint job %d" % jid),
+                "format": fmt or "application/pdf",
+                "state": JOB_PENDING,
+                "reasons": "none",
+                "created": int(time.time()),
+                "completed": 0,
+                "size": 0,
+                "host": host,
+            }
+            self.jobs[jid] = job
+            return job
+
+    def get(self, jid):
+        with self.lock:
+            return self.jobs.get(jid)
+
+    def submit(self, jid, data):
+        with self.lock:
+            job = self.jobs.get(jid)
+            if job is None:
+                return False
+            job["size"] = len(data)
+        self.queue.put((jid, data))
+        return True
+
+    def update(self, jid, state, reasons):
+        with self.lock:
+            job = self.jobs.get(jid)
+            if job is not None:
+                job["state"] = state
+                job["reasons"] = reasons
+                if state in (JOB_COMPLETED, JOB_CANCELED, JOB_ABORTED):
+                    job["completed"] = int(time.time())
+
+
+STORE = JobStore()
+_SEEN_REQATTRS = set()
+
+
+def worker_loop():
+    while True:
+        jid, data = STORE.queue.get()
+        job = STORE.get(jid)
+        if job is None:
+            continue
+        with STORE.lock:
+            if job["state"] == JOB_CANCELED:
+                log("job %d was canceled, skipping" % jid)
+                continue
+            job["state"] = JOB_PROCESSING
+            job["reasons"] = "job-printing"
+        log("PRINT job %d '%s' %d bytes format=%s" % (jid, job["name"], len(data), job["format"]))
+        try:
+            os.makedirs(JOBS_DIR, exist_ok=True)
+            with open(os.path.join(JOBS_DIR, "job-%d.bin" % jid), "wb") as f:
+                f.write(data)
+        except Exception:
+            pass
+        try:
+            head = data[:8]
+            if head.startswith(b"%PDF"):
+                print_pdf_bytes(data, job["name"])
+            else:
+                raise RuntimeError("unsupported document data (first bytes: %r)" % head)
+            STORE.update(jid, JOB_COMPLETED, "job-completed-successfully")
+            log("job %d COMPLETED" % jid)
+        except Exception as exc:
+            STORE.update(jid, JOB_ABORTED, "aborted-by-system")
+            log("job %d FAILED: %s\n%s" % (jid, exc, traceback.format_exc()))
+
+
+# ---------------------------------------------------------------------------
+# IPP request handling
+# ---------------------------------------------------------------------------
+
+def resolve_job_id(groups, host):
+    jid = g_int(groups, TAG_OPERATION, "job-id")
+    if jid is None:
+        jid = g_int(groups, TAG_JOB, "job-id")
+    if jid is None:
+        uri = g_str(groups, TAG_OPERATION, "job-uri")
+        if uri:
+            try:
+                jid = int(uri.rstrip("/").rsplit("/", 1)[-1])
+            except Exception:
+                jid = None
+    return jid
+
+
+def handle_ipp(data, host_header):
+    try:
+        req = parse_ipp(data)
+    except Exception as exc:
+        log("unparseable IPP request: %s" % exc)
+        return IPPResponse(1, ERR_BAD_REQUEST).finish()
+
+    op = req["op"]
+    reqid = req["reqid"]
+    groups = req["groups"]
+    host = (host_header or "").strip() or ("%s:%d" % (local_ip(), IPP_PORT))
+    major, minor = req["major"], req["minor"]
+    log("IPP op=0x%04X reqid=%d from %s (v%d.%d)" % (op, reqid, host, major, minor))
+
+    def resp(status=OK):
+        return IPPResponse(reqid, status, major, minor)
+
+    if op == OP_GET_PRINTER_ATTRIBUTES:
+        try:
+            ra = [v.decode("utf-8", "replace") for t, v in groups.get(TAG_OPERATION, {}).get("requested-attributes", [])]
+        except Exception:
+            ra = []
+        key = tuple(sorted(ra))
+        if key not in _SEEN_REQATTRS:
+            _SEEN_REQATTRS.add(key)
+            log("  requested-attributes (%d): %s" % (len(ra), ", ".join(ra) if ra else "(none)"))
+        return build_printer_attributes(reqid, host, OK, major, minor)
+
+    if op == OP_VALIDATE_JOB:
+        fmt = g_str(groups, TAG_OPERATION, "document-format", "application/pdf")
+        if fmt not in ("application/pdf", "application/octet-stream"):
+            return resp(ERR_DOC_FORMAT).finish()
+        return resp(OK).finish()
+
+    if op == OP_PRINT_JOB:
+        fmt = g_str(groups, TAG_OPERATION, "document-format", "application/pdf")
+        name = g_str(groups, TAG_OPERATION, "job-name", "AirPrint")
+        doc = req["document"]
+        if not doc:
+            return resp(ERR_BAD_REQUEST).finish()
+        if not doc.startswith(b"%PDF"):
+            log("Print-Job doc not PDF, format=%s first bytes=%r" % (fmt, doc[:8]))
+            return resp(ERR_DOC_FORMAT).finish()
+        job = STORE.create(name, "application/pdf", host)
+        STORE.submit(job["id"], doc)
+        r = resp(OK)
+        r.group(TAG_JOB)
+        job_attributes_into(r, job, host)
+        return r.finish()
+
+    if op == OP_CREATE_JOB:
+        fmt = g_str(groups, TAG_OPERATION, "document-format", "application/pdf")
+        name = g_str(groups, TAG_OPERATION, "job-name", "AirPrint")
+        job = STORE.create(name, fmt, host)
+        r = resp(OK)
+        r.group(TAG_JOB)
+        job_attributes_into(r, job, host)
+        return r.finish()
+
+    if op == OP_SEND_DOCUMENT:
+        jid = resolve_job_id(groups, host)
+        job = STORE.get(jid)
+        if job is None:
+            return resp(ERR_NOT_FOUND).finish()
+        last = g_bool(groups, TAG_OPERATION, "last-document", True)
+        doc = req["document"]
+        log("Send-Document job=%s last=%s bytes=%d" % (jid, last, len(doc)))
+        if doc and not doc.startswith(b"%PDF"):
+            log("Send-Document doc not PDF, first bytes=%r" % doc[:8])
+            STORE.update(jid, JOB_ABORTED, "aborted-by-system")
+            return resp(ERR_DOC_FORMAT).finish()
+        if doc:
+            job["pending_data"] = doc
+            job["format"] = "application/pdf"
+        if last:
+            STORE.submit(jid, job.get("pending_data", b""))
+        r = resp(OK)
+        r.group(TAG_JOB)
+        job_attributes_into(r, STORE.get(jid), host)
+        return r.finish()
+
+    if op == OP_CLOSE_JOB:
+        jid = resolve_job_id(groups, host)
+        job = STORE.get(jid)
+        if job is None:
+            return resp(ERR_NOT_FOUND).finish()
+        STORE.submit(jid, job.get("pending_data", b""))
+        return resp(OK).finish()
+
+    if op == OP_GET_JOB_ATTRIBUTES:
+        jid = resolve_job_id(groups, host)
+        job = STORE.get(jid)
+        if job is None:
+            return resp(ERR_NOT_FOUND).finish()
+        r = resp(OK)
+        r.group(TAG_JOB)
+        job_attributes_into(r, job, host)
+        return r.finish()
+
+    if op == OP_GET_JOBS:
+        r = resp(OK)
+        with STORE.lock:
+            jobs = list(STORE.jobs.values())
+        for job in jobs:
+            r.group(TAG_JOB)
+            job_attributes_into(r, job, host)
+        return r.finish()
+
+    if op == OP_CANCEL_JOB:
+        jid = resolve_job_id(groups, host)
+        job = STORE.get(jid)
+        if job is None:
+            return resp(ERR_NOT_FOUND).finish()
+        if job["state"] in (JOB_PENDING, JOB_PROCESSING):
+            STORE.update(jid, JOB_CANCELED, "job-canceled-by-user")
+        return resp(OK).finish()
+
+    if op == OP_IDENTIFY_PRINTER:
+        return resp(OK).finish()
+
+    return resp(ERR_OPERATION_NOT_SUPPORTED).finish()
+
+
+# ---------------------------------------------------------------------------
+# HTTP server
+# ---------------------------------------------------------------------------
+
+class IPPHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "AirPrintBridge/1.0"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        log("HTTP %s %s" % (self.address_string(), fmt % args))
+
+    def _read_body(self):
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    size = int(line.split(b";")[0], 16)
+                except ValueError:
+                    break
+                if size == 0:
+                    while True:
+                        l = self.rfile.readline()
+                        if l in (b"\r\n", b"\n", b""):
+                            break
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.read(2)  # trailing CRLF
+            return b"".join(chunks)
+        length = self.headers.get("Content-Length")
+        if length:
+            try:
+                return self.rfile.read(int(length))
+            except ValueError:
+                return b""
+        return b""
+
+    def _send(self, code, ctype, body):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    def do_GET(self):
+        body = ("AirPrint bridge running on %s\n" % local_ip()).encode("utf-8")
+        self._send(200, "text/plain; charset=utf-8", body)
+
+    def do_POST(self):
+        body = self._read_body()
+        try:
+            resp = handle_ipp(body, self.headers.get("Host"))
+        except Exception:
+            log("IPP handler crashed:\n" + traceback.format_exc())
+            resp = IPPResponse(1, ERR_INTERNAL).finish()
+        self._send(200, "application/ipp", resp)
+
+
+class ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+# ---------------------------------------------------------------------------
+# Bonjour / mDNS responder (hand-rolled so the AirPrint subtype record is exact)
+# ---------------------------------------------------------------------------
+
+MDNS_GROUP = "224.0.0.251"
+MDNS_PORT = 5353
+DNS_A = 1
+DNS_PTR = 12
+DNS_TXT = 16
+DNS_SRV = 33
+DNS_ANY = 255
+DNS_TTL = 120
+
+INSTANCE_NAME = "%s._ipp._tcp.local" % SERVICE_NAME
+HOST_FQDN = HOST_NAME.rstrip(".")
+
+
+def enc_name(name):
+    out = bytearray()
+    for label in name.rstrip(".").split("."):
+        b = label.encode("utf-8")
+        out.append(len(b))
+        out += b
+    out.append(0)
+    return bytes(out)
+
+
+def dec_name(data, pos):
+    labels = []
+    end = pos
+    jumped = False
+    seen = 0
+    while pos < len(data) and seen < 64:
+        seen += 1
+        l = data[pos]
+        if l == 0:
+            pos += 1
+            break
+        if (l & 0xC0) == 0xC0:
+            if pos + 1 >= len(data):
+                break
+            if not jumped:
+                end = pos + 2
+                jumped = True
+            pos = ((l & 0x3F) << 8) | data[pos + 1]
+            continue
+        labels.append(data[pos + 1:pos + 1 + l].decode("utf-8", "replace"))
+        pos += 1 + l
+    return ".".join(labels), (end if jumped else pos)
+
+
+class MDNSResponder(threading.Thread):
+    """Minimal mDNS responder for one AirPrint printer."""
+
+    def __init__(self, ip):
+        super().__init__(daemon=True, name="mdns")
+        self.ip = ip
+        self.running = True
+        self.sock = None
+        self._last_log = {}
+
+    # ---- record builders ----
+    def _ptr(self, name, target, ttl=DNS_TTL):
+        t = enc_name(target)
+        return enc_name(name) + struct.pack("!HHIH", DNS_PTR, 1, ttl, len(t)) + t
+
+    def _srv(self, name, target, port, ttl=DNS_TTL):
+        r = struct.pack("!HHH", 0, 0, port) + enc_name(target)
+        return enc_name(name) + struct.pack("!HHIH", DNS_SRV, 0x8001, ttl, len(r)) + r
+
+    def _txt(self, name, strings, ttl=DNS_TTL):
+        r = b"".join(bytes([len(s)]) + s for s in strings)
+        return enc_name(name) + struct.pack("!HHIH", DNS_TXT, 0x8001, ttl, len(r)) + r
+
+    def _a(self, name, ip, ttl=DNS_TTL):
+        r = socket.inet_aton(ip)
+        return enc_name(name) + struct.pack("!HHIH", DNS_A, 0x8001, ttl, len(r)) + r
+
+    def _txt_strings(self):
+        props = {
+            "txtvers": "1",
+            "qtotal": "1",
+            "rp": "ipp/print",
+            "ty": SERVICE_NAME,
+            "adminurl": "http://%s:%d/" % (self.ip, IPP_PORT),
+            "note": "HP Smart Tank 520 via AKIZZZ",
+            "pdl": "application/pdf,image/urf",
+            "product": "(HP Smart Tank 520)",
+            "URF": "DM3",
+            "Color": "T",
+            "Duplex": "F",
+            "Scan": "F",
+            "Fax": "F",
+            "Copies": "T",
+            "PaperMax": "legal-A4",
+            "kind": "document,envelope,photo",
+            "UUID": SERVICE_UUID,
+            "priority": "0",
+        }
+        return [("%s=%s" % (k, v)).encode("utf-8") for k, v in props.items()]
+
+    def _records(self):
+        """All records describing the printer: PTRs (answers) + unique records (additional)."""
+        ptrs = [
+            self._ptr("_ipp._tcp.local", INSTANCE_NAME),
+            self._ptr("_universal._sub._ipp._tcp.local", INSTANCE_NAME),
+            self._ptr("_services._dns-sd._udp.local", "_ipp._tcp.local"),
+        ]
+        unique = [
+            self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT),
+            self._txt(INSTANCE_NAME, self._txt_strings()),
+            self._a(HOST_FQDN, self.ip),
+        ]
+        return ptrs, unique
+
+    # ---- socket ----
+    def open(self):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except Exception:
+            pass
+        s.bind(("", MDNS_PORT))
+        mreq = socket.inet_aton(MDNS_GROUP) + socket.inet_aton(self.ip)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(self.ip))
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        s.settimeout(1.0)
+        self.sock = s
+        log("mDNS responder bound %s:%d (group %s)" % (self.ip, MDNS_PORT, MDNS_GROUP))
+
+    def close(self):
+        self.running = False
+        try:
+            if self.sock:
+                self.sock.close()
+        except Exception:
+            pass
+
+    # ---- sending ----
+    def _send(self, packet, addr=None):
+        try:
+            self.sock.sendto(packet, addr if addr else (MDNS_GROUP, MDNS_PORT))
+        except Exception:
+            log("mDNS send failed:\n" + traceback.format_exc())
+
+    def announce(self):
+        ptrs, unique = self._records()
+        pkt = struct.pack("!HHHHHH", 0, 0x8400, 0, len(ptrs), 0, len(unique)) + b"".join(ptrs) + b"".join(unique)
+        self._send(pkt)
+
+    # ---- receiving ----
+    def run(self):
+        try:
+            self.open()
+        except Exception:
+            log("mDNS socket setup failed:\n" + traceback.format_exc())
+            return
+        last_announce = 0
+        while self.running:
+            now = time.time()
+            if now - last_announce > 45:
+                self.announce()
+                last_announce = now
+            try:
+                data, addr = self.sock.recvfrom(9000)
+            except socket.timeout:
+                continue
+            except OSError:
+                if not self.running:
+                    break
+                time.sleep(0.5)
+                continue
+            try:
+                self._handle_packet(data, addr)
+            except Exception:
+                log("mDNS packet error:\n" + traceback.format_exc())
+
+    def _log_query(self, addr, qname, qtype):
+        key = (addr[0], qname)
+        now = time.time()
+        if now - self._last_log.get(key, 0) > 20:
+            self._last_log[key] = now
+            log("mDNS query from %s: %s type %d" % (addr[0], qname, qtype))
+
+    def _handle_packet(self, data, addr):
+        if len(data) < 12:
+            return
+        qid, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
+        if flags & 0x8000:
+            return  # a response, not a query
+        if qd == 0:
+            return
+        pos = 12
+        questions = []
+        for _ in range(qd):
+            qname, pos = dec_name(data, pos)
+            if pos + 4 > len(data):
+                break
+            qtype, qclass = struct.unpack("!HH", data[pos:pos + 4])
+            pos += 4
+            questions.append((qname, qtype, qclass & 0x7FFF, bool(qclass & 0x8000)))
+        answers, additionals = [], []
+        instance_l = INSTANCE_NAME.lower()
+        host_l = HOST_FQDN.lower()
+        want_unicast = False
+        for qname, qtype, qclass, qu in questions:
+            ql = qname.lower().rstrip(".")
+            self._log_query(addr, ql, qtype)
+            if qu:
+                want_unicast = True
+            if ql == "_ipp._tcp.local" and qtype in (DNS_PTR, DNS_ANY):
+                answers.append(self._ptr("_ipp._tcp.local", INSTANCE_NAME))
+                additionals += [self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT),
+                                self._txt(INSTANCE_NAME, self._txt_strings()),
+                                self._a(HOST_FQDN, self.ip)]
+            elif ql == "_universal._sub._ipp._tcp.local" and qtype in (DNS_PTR, DNS_ANY):
+                # AirPrint subtype: PTR must point at the standard _ipp._tcp instance name
+                answers.append(self._ptr("_universal._sub._ipp._tcp.local", INSTANCE_NAME))
+                additionals += [self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT),
+                                self._txt(INSTANCE_NAME, self._txt_strings()),
+                                self._a(HOST_FQDN, self.ip)]
+            elif ql == "_services._dns-sd._udp.local" and qtype in (DNS_PTR, DNS_ANY):
+                answers.append(self._ptr("_services._dns-sd._udp.local", "_ipp._tcp.local"))
+            elif ql == instance_l and qtype in (DNS_SRV, DNS_TXT, DNS_ANY):
+                if qtype in (DNS_SRV, DNS_ANY):
+                    answers.append(self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT))
+                    additionals.append(self._a(HOST_FQDN, self.ip))
+                if qtype in (DNS_TXT, DNS_ANY):
+                    answers.append(self._txt(INSTANCE_NAME, self._txt_strings()))
+            elif ql == host_l and qtype in (DNS_A, DNS_ANY):
+                answers.append(self._a(HOST_FQDN, self.ip))
+        if not answers:
+            return
+        key = ("reply", addr[0], questions[0][0].lower())
+        now = time.time()
+        if now - self._last_log.get(key, 0) > 20:
+            self._last_log[key] = now
+            log("mDNS reply to %s:%d for %s (%d answers)" % (addr[0], addr[1], questions[0][0], len(answers)))
+        legacy = addr[1] != MDNS_PORT
+        if legacy or want_unicast:
+            qsec = b""
+            qcount = 0
+            if legacy:
+                qsec = b"".join(enc_name(q[0]) + struct.pack("!HH", q[1], q[2]) for q in questions)
+                qcount = len(questions)
+            pkt = (struct.pack("!HHHHHH", qid if legacy else 0, 0x8400, qcount, len(answers), 0, len(additionals))
+                   + qsec + b"".join(answers) + b"".join(additionals))
+            self._send(pkt, addr)
+        else:
+            pkt = (struct.pack("!HHHHHH", 0, 0x8400, 0, len(answers), 0, len(additionals))
+                   + b"".join(answers) + b"".join(additionals))
+            self._send(pkt)
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main():
+    log("=== AirPrint bridge starting (pid %d) ===" % os.getpid())
+    ip = local_ip()
+    log("LAN IP detected: %s" % ip)
+
+    threading.Thread(target=worker_loop, name="print-worker", daemon=True).start()
+
+    server = None
+    for attempt in range(30):
+        try:
+            server = ReusableHTTPServer(("0.0.0.0", IPP_PORT), IPPHandler)
+            break
+        except OSError as exc:
+            log("port %d bind failed (%s), retry %d" % (IPP_PORT, exc, attempt + 1))
+            time.sleep(2)
+    if server is None:
+        log("FATAL: could not bind port %d" % IPP_PORT)
+        return 1
+    threading.Thread(target=server.serve_forever, name="ipp-http", daemon=True).start()
+    log("IPP server listening on 0.0.0.0:%d" % IPP_PORT)
+
+    mdns = MDNSResponder(ip)
+    mdns.start()
+
+    last_ip = ip
+    try:
+        while True:
+            time.sleep(30)
+            cur = local_ip()
+            if cur != last_ip and cur != "127.0.0.1":
+                log("IP changed %s -> %s, restarting mDNS" % (last_ip, cur))
+                mdns.close()
+                time.sleep(1)
+                mdns = MDNSResponder(cur)
+                mdns.start()
+                last_ip = cur
+    except KeyboardInterrupt:
+        pass
+    finally:
+        mdns.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

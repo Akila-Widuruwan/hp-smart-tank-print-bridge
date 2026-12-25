@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-25
+
+First public release.
+
+### Added
+
+- **AirPrint / IPP Everywhere server** (`src/airprint.py`) on TCP 631 supporting
+  `Print-Job`, `Validate-Job`, `Create-Job`, `Send-Document`, `Get-Job-Attributes`,
+  `Get-Jobs`, `Cancel-Job`, `Close-Job`, `Get-Printer-Attributes` and
+  `Identify-Printer` (IPP 1.1 and 2.0).
+- **mDNS / DNS-SD responder** advertising `_ipp._tcp` and the
+  `_universal._sub._ipp._tcp` AirPrint subtype with full TXT records
+  (`pdl`, `URF`, `UUID`, `adminurl`, …), announcements every 45 s and automatic
+  re-binding when the LAN IP changes.
+- **AirPrint attribute set** (80+ attributes): `urf-supported`, `media-col-*`
+  collections, margins, input tray, marker levels, dates, `printer-mandatory-job-attributes`,
+  colour/scaling/output-bin/finishings options.
+- **PDF → GDI print pipeline**: PyMuPDF renders pages at 300 dpi and prints them
+  through the local HP queue (compatible with HP V4 drivers that reject raw data).
+- **Raw print relay** (`src/relay.py`) on TCP 9100 with a pass-through queue.
+- **Duplex Helper** (`tools/duplex-helper.html`): offline single-file tool that
+  splits a PDF into reversed odd/even page sets for manual two-sided printing.
+- **Installer / uninstaller** (`scripts/install.ps1`, `scripts/uninstall.ps1`):
+  dependencies, config, pass-through queue, Private-profile firewall rules,
+  boot-time SYSTEM scheduled tasks.
+- **`config.json` / environment variable configuration** for printer name,
+  Bonjour service name, host name, UUID, DPI, raw queue and port.
+- **Unit tests** for the IPP codec, `1setOf` encoding, collections and the
+  printer-attribute response, plus a GitHub Actions CI workflow.
+- **Documentation**: README, architecture, troubleshooting, security policy,
+  contributing guide.
+
+[1.0.0]: https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/tag/v1.0.0

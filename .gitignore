@@ -1,0 +1,24 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Runtime data (logs, job dumps)
+*.log
+*.log.old
+jobs/
+req-*.bin
+job-*.bin
+config.json
+
+# OS / editors
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# Build artefacts
+*.egg-info/
+dist/
+build/
