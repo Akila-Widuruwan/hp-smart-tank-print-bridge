@@ -59,6 +59,12 @@ class PrinterAttributesTests(unittest.TestCase):
     def test_airprint_required_attributes_present(self):
         for name in (
             "printer-uri-supported",
+            "printer-uuid",
+            "printer-device-id",
+            "printer-info",
+            "printer-location",
+            "printer-dns-sd-name",
+            "document-format-details-supported",
             "ipp-versions-supported",
             "operations-supported",
             "document-format-supported",

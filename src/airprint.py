@@ -369,6 +369,8 @@ def build_printer_attributes(reqid, host, status=OK, major=1, minor=1):
     r.attr(V_TEXT, "printer-info", "HP Smart Tank 520 via AKIZZZ")
     r.attr(V_TEXT, "printer-make-and-model", "HP Smart Tank 520_540 series")
     r.attr(V_TEXT, "printer-dns-sd-name", SERVICE_NAME)
+    r.attr(V_URI, "printer-uuid", "urn:uuid:%s" % SERVICE_UUID)
+    r.attr(V_TEXT, "printer-device-id", "MFG:HP;MDL:Smart Tank 520 series;CMD:PDF,URF;")
     r.attr(V_URI, "printer-more-info", "http://%s/" % host)
     r.int_attr("printer-state", 3, tag=V_ENUM)
     r.attr(V_KEYWORD, "printer-state-reasons", "none")
@@ -395,6 +397,11 @@ def build_printer_attributes(reqid, host, status=OK, major=1, minor=1):
     r.attr(V_MIME, "document-format-default", "application/pdf")
     for v in ("application/pdf", "image/urf", "application/octet-stream"):
         r.attr(V_MIME, "document-format-supported", v)
+    for v in ("document-format", "document-format-device-id", "document-format-version",
+              "document-natural-language", "document-source-application-name",
+              "document-source-application-version", "document-source-os-name",
+              "document-source-os-version"):
+        r.attr(V_KEYWORD, "document-format-details-supported", v)
     r.bool_attr("printer-is-accepting-jobs", True)
     r.int_attr("queued-job-count", 0)
     r.attr(V_KEYWORD, "pdl-override-supported", "attempted")
@@ -879,6 +886,8 @@ DNS_A = 1
 DNS_PTR = 12
 DNS_TXT = 16
 DNS_SRV = 33
+DNS_AAAA = 28
+DNS_NSEC = 47
 DNS_ANY = 255
 DNS_TTL = 120
 
@@ -948,6 +957,17 @@ class MDNSResponder(threading.Thread):
     def _a(self, name, ip, ttl=DNS_TTL, legacy=False):
         r = socket.inet_aton(ip)
         return enc_name(name) + struct.pack("!HHIH", DNS_A, 1 if legacy else 0x8001, ttl, len(r)) + r
+
+    def _nsec(self, name, types, ttl=DNS_TTL, legacy=False):
+        """RFC 6762 s6.1 negative response: NSEC proving which types exist at name."""
+        bitmap = bytearray()
+        for t in types:
+            byte_i, bit_i = divmod(t, 8)
+            if byte_i >= len(bitmap):
+                bitmap.extend(b"\x00" * (byte_i + 1 - len(bitmap)))
+            bitmap[byte_i] |= 0x80 >> bit_i
+        r = enc_name(name) + bytes([0, len(bitmap)]) + bytes(bitmap)
+        return enc_name(name) + struct.pack("!HHIH", DNS_NSEC, 1 if legacy else 0x8001, ttl, len(r)) + r
 
     def _txt_strings(self):
         props = {
@@ -1104,6 +1124,10 @@ class MDNSResponder(threading.Thread):
                     additionals.append(self._a(HOST_FQDN, self.ip, ttl, legacy))
             elif ql == host_l and qtype in (DNS_A, DNS_ANY):
                 answers.append(self._a(qname, self.ip, ttl, legacy))
+            elif ql == host_l and qtype == DNS_AAAA:
+                # No IPv6 address here: answer NOERROR + NSEC listing A only, so
+                # resolvers (Android's) stop waiting for AAAA and use the A record.
+                answers.append(self._nsec(qname, (DNS_A, DNS_NSEC), ttl, legacy))
         if not answers:
             return
         key = ("reply", addr[0], questions[0][0].lower())

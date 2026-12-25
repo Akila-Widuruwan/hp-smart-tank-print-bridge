@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **IPv6 (AAAA) host queries**: the responder now answers AAAA queries for its
+  host name with an RFC 6762 §6.1 negative response (NSEC listing `A` only)
+  instead of staying silent, so dual-stack resolvers (Android's) stop waiting
+  and use the IPv4 address.
 - **Android discovery** ("printer isn't available right now"): the mDNS responder
   now follows RFC 6762 §6.7 for queries from a non-5353 source port — legacy
   unicast replies echo the question, copy the query ID, use a 10 s TTL and no
@@ -21,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `tests/test_mdns.py`: unit tests for legacy unicast replies, QU-bit handling,
   subtype PTR target and TXT record encoding.
+- Printer attributes requested by Android's Default Print Service:
+  `printer-uuid`, `printer-device-id` and `document-format-details-supported`.
 
 ## [1.0.0] - 2026-12-25
 
