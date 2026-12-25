@@ -45,6 +45,22 @@ class IPPEncodingTests(unittest.TestCase):
         self.assertEqual(len(parsed["groups"][airprint.TAG_PRINTER]["urf-supported"]), 2)
 
 
+class RequestedAttributesTests(unittest.TestCase):
+    def test_filter_returns_only_requested_attributes(self):
+        allow = {"printer-state", "media-default", "printer-uri-supported"}
+        data = airprint.build_printer_attributes(1, "192.168.1.10:631", airprint.OK, 2, 0, allow=allow)
+        parsed = airprint.parse_ipp(data)
+        attrs = parsed["groups"][airprint.TAG_PRINTER]
+        self.assertEqual(sorted(attrs), sorted(allow))
+        # operation attributes are always present
+        self.assertIn("attributes-charset", parsed["groups"][airprint.TAG_OPERATION])
+
+    def test_unfiltered_response_has_full_set(self):
+        data = airprint.build_printer_attributes(1, "192.168.1.10:631", airprint.OK, 2, 0)
+        attrs = airprint.parse_ipp(data)["groups"][airprint.TAG_PRINTER]
+        self.assertGreater(len(attrs), 80)
+
+
 class PrinterAttributesTests(unittest.TestCase):
     def setUp(self):
         self.data = airprint.build_printer_attributes(7, "192.168.1.10:631", airprint.OK, 2, 0)

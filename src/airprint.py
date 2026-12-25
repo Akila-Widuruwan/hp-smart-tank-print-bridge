@@ -275,8 +275,12 @@ def g_bool(groups, group, name, default=False):
 # ---------------------------------------------------------------------------
 
 class IPPResponse:
-    def __init__(self, reqid, status=OK, major=1, minor=1):
+    def __init__(self, reqid, status=OK, major=1, minor=1, allow=None):
         self._last_name = None
+        self._group = None
+        # ``allow``: optional set of lower-case attribute names to include in
+        # the printer group (requested-attributes filtering); None = all.
+        self._allow = allow
         self.buf = bytearray()
         self.buf += bytes([major, minor])
         self.buf += status.to_bytes(2, "big")
@@ -287,9 +291,16 @@ class IPPResponse:
 
     def group(self, tag):
         self.buf.append(tag)
+        self._group = tag
         self._last_name = None
 
+    def _skip(self, name):
+        return (self._allow is not None and self._group == TAG_PRINTER
+                and name not in self._allow)
+
     def attr(self, tag, name, value):
+        if self._skip(name):
+            return
         # IPP 1setOf encoding: subsequent values of the same attribute carry no name
         nb = b"" if name == self._last_name else name.encode("utf-8")
         self._last_name = name
@@ -324,6 +335,8 @@ class IPPResponse:
 
     def collection_attr(self, name, members):
         """members: list of (member_name, tag, value). value may be a list for a nested collection."""
+        if name and self._skip(name):
+            return
         nb = name.encode("utf-8")
         self.buf += bytes([0x34]) + len(nb).to_bytes(2, "big") + nb + (0).to_bytes(2, "big")
         for mname, tag, mval in members:
@@ -358,8 +371,8 @@ def _media_col_members():
     ]
 
 
-def build_printer_attributes(reqid, host, status=OK, major=1, minor=1):
-    r = IPPResponse(reqid, status, major, minor)
+def build_printer_attributes(reqid, host, status=OK, major=1, minor=1, allow=None):
+    r = IPPResponse(reqid, status, major, minor, allow)
     r.group(TAG_PRINTER)
     r.attr(V_URI, "printer-uri-supported", "ipp://%s/ipp/print" % host)
     r.attr(V_KEYWORD, "uri-security-supported", "none")
@@ -695,7 +708,14 @@ def handle_ipp(data, host_header):
         if key not in _SEEN_REQATTRS:
             _SEEN_REQATTRS.add(key)
             log("  requested-attributes (%d): %s" % (len(ra), ", ".join(ra) if ra else "(none)"))
-        return build_printer_attributes(reqid, host, OK, major, minor)
+        # Honour requested-attributes: return just the attributes asked for
+        # ("all" / "printer-description" / empty list return everything).
+        allow = None
+        if ra:
+            low = set(a.lower() for a in ra)
+            if "all" not in low and "printer-description" not in low:
+                allow = low
+        return build_printer_attributes(reqid, host, OK, major, minor, allow)
 
     if op == OP_VALIDATE_JOB:
         fmt = g_str(groups, TAG_OPERATION, "document-format", "application/pdf")
@@ -1100,7 +1120,17 @@ class MDNSResponder(threading.Thread):
             questions.append((qname, qtype, qclass & 0x7FFF, bool(qclass & 0x8000)))
         legacy = addr[1] != MDNS_PORT
         ttl = DNS_TTL
-        answers, additionals = [], []
+        # Records are keyed by (owner, type) so a record is never emitted twice
+        # (an answer always wins over the same record staged as an additional),
+        # and every owner name uses the canonical spelling below, not the case
+        # the querier happened to use.
+        records = {}
+
+        def put(rec, key, is_answer):
+            prev = records.get(key)
+            if prev is None or (is_answer and not prev[0]):
+                records[key] = (is_answer, rec)
+
         instance_l = INSTANCE_NAME.lower()
         host_l = HOST_FQDN.lower()
         want_unicast = False
@@ -1111,26 +1141,30 @@ class MDNSResponder(threading.Thread):
                 want_unicast = True
             if ql in ("_ipp._tcp.local", "_universal._sub._ipp._tcp.local") and qtype in (DNS_PTR, DNS_ANY):
                 # PTR target must be the standard _ipp._tcp instance name (AirPrint subtype rule)
-                answers.append(self._ptr(qname, INSTANCE_NAME, ttl, legacy))
-                additionals += [self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT, ttl, legacy),
-                                self._txt(INSTANCE_NAME, self._txt_strings(), ttl, legacy),
-                                self._a(HOST_FQDN, self.ip, ttl, legacy)]
+                owner = "_universal._sub._ipp._tcp.local" if ql.startswith("_universal") else "_ipp._tcp.local"
+                put(self._ptr(owner, INSTANCE_NAME, ttl, legacy), (owner, DNS_PTR), True)
+                put(self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT, ttl, legacy), (instance_l, DNS_SRV), False)
+                put(self._txt(INSTANCE_NAME, self._txt_strings(), ttl, legacy), (instance_l, DNS_TXT), False)
+                put(self._a(HOST_FQDN, self.ip, ttl, legacy), (host_l, DNS_A), False)
             elif ql == "_services._dns-sd._udp.local" and qtype in (DNS_PTR, DNS_ANY):
-                answers.append(self._ptr(qname, "_ipp._tcp.local", ttl, legacy))
+                put(self._ptr("_services._dns-sd._udp.local", "_ipp._tcp.local", ttl, legacy),
+                    ("_services._dns-sd._udp.local", DNS_PTR), True)
             elif ql == instance_l:
                 if qtype in (DNS_SRV, DNS_ANY):
-                    answers.append(self._srv(qname, HOST_FQDN, IPP_PORT, ttl, legacy))
-                    additionals.append(self._a(HOST_FQDN, self.ip, ttl, legacy))
-                    additionals.append(self._txt(qname, self._txt_strings(), ttl, legacy))
+                    put(self._srv(INSTANCE_NAME, HOST_FQDN, IPP_PORT, ttl, legacy), (instance_l, DNS_SRV), True)
+                    put(self._txt(INSTANCE_NAME, self._txt_strings(), ttl, legacy), (instance_l, DNS_TXT), False)
+                    put(self._a(HOST_FQDN, self.ip, ttl, legacy), (host_l, DNS_A), False)
                 elif qtype == DNS_TXT:
-                    answers.append(self._txt(qname, self._txt_strings(), ttl, legacy))
-                    additionals.append(self._a(HOST_FQDN, self.ip, ttl, legacy))
+                    put(self._txt(INSTANCE_NAME, self._txt_strings(), ttl, legacy), (instance_l, DNS_TXT), True)
+                    put(self._a(HOST_FQDN, self.ip, ttl, legacy), (host_l, DNS_A), False)
             elif ql == host_l and qtype in (DNS_A, DNS_ANY):
-                answers.append(self._a(qname, self.ip, ttl, legacy))
+                put(self._a(HOST_FQDN, self.ip, ttl, legacy), (host_l, DNS_A), True)
             elif ql == host_l and qtype == DNS_AAAA:
                 # No IPv6 address here: answer NOERROR + NSEC listing A only, so
                 # resolvers (Android's) stop waiting for AAAA and use the A record.
-                answers.append(self._nsec(qname, (DNS_A, DNS_NSEC), ttl, legacy))
+                put(self._nsec(HOST_FQDN, (DNS_A, DNS_NSEC), ttl, legacy), (host_l, DNS_NSEC), True)
+        answers = [rec for is_ans, rec in records.values() if is_ans]
+        additionals = [rec for is_ans, rec in records.values() if not is_ans]
         if not answers:
             return
         key = ("reply", addr[0], questions[0][0].lower())
