@@ -41,7 +41,10 @@ jobs:
 
       - name: Ensure Android platform 35 and build-tools 35.0.0
         run: |
-          echo "y" | sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || [ ! -f "$ANDROID_HOME/build-tools/35.0.0/lib/d8.jar" ]; then
+            echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          fi
+          ls "$ANDROID_HOME/build-tools"
 
       - name: Decode release signing keystore
         env:
