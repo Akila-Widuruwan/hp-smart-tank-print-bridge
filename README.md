@@ -17,6 +17,7 @@ installed as a Windows print queue can be exposed through it.
 > **Download the latest version** (no Python needed):
 > - 🖥️ **Main PC (USB printer attached):** [**`PrintBridge-Setup-1.2.1.exe`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/PrintBridge-Setup-1.2.1.exe) — run the wizard, done. Tray icon, auto-start at logon, firewall rules and Duplex Helper included.
 > - 💻 **Second Windows PC / laptop:** [**`Windows-Client-Setup.zip`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/Windows-Client-Setup.zip) — extract and run `Install-BridgePrinter.cmd` (no driver install needed).
+> - 📱 **Android phone (Duplex Helper APK):** [**`Duplex-Helper-Android-v1.0.0.apk`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/download/android-v1.0.0/Duplex-Helper-Android-v1.0.0.apk) — pick a PDF/photos on your phone and print duplex in two taps via **Mopria** or **directly to the bridge** (no plugin needed).
 > - Or download the [**script zip**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/latest/download/hp-smart-tank-print-bridge-v1.2.1.zip) if you prefer running from Python.
 
 ### Supported clients at a glance
@@ -269,6 +270,31 @@ outputs two files:
 Print file 1, flip the whole stack once, print file 2 — the stack comes out in
 1-2-3 order with no per-sheet flipping.
 
+### Duplex Helper for Android (APK)
+
+Don't want to move PDFs to a PC first? The companion Android app (**Android 10+**) does the
+same splitting **on your phone** and prints **directly from the app**:
+
+- **Attach media easily:** pick a PDF from Files, select multiple photos from Gallery (combined
+  into an A4 PDF automatically, EXIF orientation respected), or use **Share → Duplex Helper**
+  from WhatsApp / Files / Gallery.
+- **Two ways to print from inside the app:**
+  1. **Mopria / Plugin (default):** opens Android's native print dialog via `PrintManager` with
+     the prepared PDF already loaded — works with **Mopria Print Service**, **HP Print Service
+     Plugin**, and **Samsung Default Print Service**.
+  2. **Direct Wi-Fi (No plugin):** built-in IPP client sends the job straight to this PC bridge
+     on TCP 631. Tap **Find** to auto-discover the PC on your Wi-Fi; optional black-and-white toggle.
+- **Extra conveniences:** Save split PDFs to `Downloads/Duplex Helper/`, Share them to other apps,
+  step-by-step flip instructions with progress banners.
+
+**Install on Samsung (One UI):**
+1. Download [**`Duplex-Helper-Android-v1.0.0.apk`**](https://github.com/Akila-Widuruwan/hp-smart-tank-print-bridge/releases/download/android-v1.0.0/Duplex-Helper-Android-v1.0.0.apk) in your phone's browser (or copy it via USB).
+2. Tap the APK in **My Files / Downloads**. When prompted, tap **Settings → Allow from this source** for Chrome/My Files, then tap **Install**.
+3. In the app, tap **Print plugin setup → Open Print Settings** (or **Get Mopria**) to enable **Mopria Print Service** and disable **Default Print Service** if you use Mopria.
+
+See [`android/README.md`](android/README.md) for architecture details, screenshots, and how to
+build the APK from source without Gradle.
+
 ## Repository layout
 
 ```
@@ -288,6 +314,10 @@ Print file 1, flip the whole stack once, print file 2 — the stack comes out in
 │   └── *.cmd                        # Double-click install / uninstall launchers
 ├── tools/
 │   └── duplex-helper.html           # Offline manual-duplex PDF splitter
+├── android/                         # Native Android Duplex Helper APK (Java + pdf-lib WebView, Gradle-free build)
+│   ├── app/src/main/                # AndroidManifest, Java sources, mobile HTML/JS assets
+│   ├── build_apk.py                 # Builds + signs APK using aapt2/javac/d8/zipalign/apksigner
+│   └── README.md                    # Android setup, build and signing notes
 ├── tests/                           # IPP codec, mDNS and job-option unit tests
 ├── docs/
 │   ├── architecture.md              # Protocol flow and design details

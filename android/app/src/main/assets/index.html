@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<title>Duplex Helper</title>
+<style>
+  :root {
+    --bg: #f3f5f9;
+    --card: #ffffff;
+    --ink: #16202c;
+    --muted: #5b6878;
+    --line: #d9e0ea;
+    --accent: #2563eb;
+    --accent-soft: #e8efff;
+    --ok: #15803d;
+    --ok-soft: #dcfce7;
+    --warn: #b45309;
+    --warn-soft: #fef3c7;
+    --err: #b91c1c;
+    --err-soft: #fee2e2;
+    --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    padding-bottom: 36px;
+  }
+  header {
+    background: linear-gradient(135deg, #1d4ed8, #2563eb);
+    color: #fff;
+    padding: 22px 18px 24px;
+    border-radius: 0 0 22px 22px;
+    margin-bottom: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-icon {
+    width: 42px; height: 42px; border-radius: 12px;
+    background: rgba(255,255,255,.18);
+    display: flex; align-items: center; justify-content: center;
+    flex: 0 0 42px;
+  }
+  header h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  header .tagline { margin: 3px 0 0; font-size: 13px; opacity: .92; }
+  main { padding: 0 14px; max-width: 640px; margin: 0 auto; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow);
+  }
+  .drop {
+    text-align: center;
+    border: 2px dashed var(--line);
+    padding: 24px 16px;
+    transition: border-color .15s, background .15s;
+  }
+  .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop h2 { margin: 10px 0 6px; font-size: 18px; }
+  .drop p { margin: 6px 0; color: var(--muted); font-size: 13.5px; }
+  button {
+    font: inherit;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 12px;
+    padding: 12px 16px;
+    min-height: 46px;
+    font-size: 15px;
+    transition: filter .12s, opacity .12s;
+    touch-action: manipulation;
+  }
+  button:active { filter: brightness(0.94); }
+  button:disabled { opacity: .55; pointer-events: none; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn-block { width: 100%; }
+  .btn-lg { padding: 14px 18px; font-size: 16px; min-height: 54px; border-radius: 14px; font-weight: 700; }
+  .btn-soft { background: var(--accent-soft); border-color: #c7d7fe; color: #1e40af; font-weight: 600; }
+  .btn-sm { min-height: 38px; padding: 7px 12px; font-size: 13px; border-radius: 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row > .grow { flex: 1 1 130px; }
+  .meta { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+  code {
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12.5px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px;
+    padding: 2px 6px; word-break: break-all; display: inline-block; margin-top: 4px;
+  }
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .step-head { display: flex; gap: 12px; align-items: flex-start; }
+  .n {
+    flex: 0 0 30px; height: 30px; border-radius: 50%;
+    background: var(--accent-soft); color: var(--accent);
+    font-weight: 700; font-size: 15px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .step-title { font-size: 16.5px; font-weight: 700; margin: 2px 0 4px; }
+  .step-body { font-size: 14px; color: #2c3a4e; margin: 8px 0 12px; }
+  .flip-visual {
+    background: #f8faff; border: 1px solid #dbe6ff; border-radius: 12px;
+    padding: 10px; margin: 10px 0; display: flex; justify-content: center;
+  }
+  .links { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .links button { min-height: 36px; padding: 6px 10px; font-size: 13px; color: var(--muted); background: #f8fafc; }
+  .banner {
+    border-radius: 12px; padding: 11px 13px; margin-bottom: 12px;
+    font-size: 13.5px; display: none;
+  }
+  .banner.show { display: block; }
+  .banner.info { background: var(--accent-soft); color: #1e3a8a; border: 1px solid #c7d7fe; }
+  .banner.ok { background: var(--ok-soft); color: #14532d; border: 1px solid #bbf7d0; }
+  .banner.warn { background: var(--warn-soft); color: #78350f; border: 1px solid #fde68a; }
+  .banner.err { background: var(--err-soft); color: #7f1d1d; border: 1px solid #fecaca; }
+  .seg { display: flex; background: var(--bg); border-radius: 12px; padding: 4px; gap: 4px; margin-bottom: 10px; }
+  .seg button {
+    flex: 1; min-height: 40px; padding: 8px; border-radius: 9px;
+    background: transparent; border: 1px solid transparent; font-size: 13.5px; font-weight: 600; color: var(--muted);
+  }
+  .seg button.active { background: #fff; color: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.08); border-color: var(--line); }
+  details summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 4px 0; outline: none; }
+  details p, details li { font-size: 13.5px; color: #2c3a4e; }
+  ul.help { padding-left: 20px; margin: 10px 0; }
+  ul.help li { margin-bottom: 6px; }
+  input[type="text"], input[type="number"] {
+    font: inherit; font-size: 14px; padding: 9px 11px; border-radius: 10px;
+    border: 1px solid var(--line); background: #fff; color: var(--ink); width: 100%;
+  }
+  label.field { display: block; font-size: 12.5px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: #2c3a4e; margin: 8px 0; }
+  .check input { width: 18px; height: 18px; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+  .overlay {
+    position: fixed; inset: 0; background: rgba(243,245,249,.92);
+    display: none; align-items: center; justify-content: center; z-index: 50; padding: 24px;
+  }
+  .overlay.show { display: flex; }
+  .spinner {
+    width: 36px; height: 36px; border: 4px solid #dbeafe; border-top-color: var(--accent);
+    border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 14px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .toast {
+    position: fixed; left: 14px; right: 14px; bottom: 16px; z-index: 60;
+    background: #16202c; color: #fff; border-radius: 12px; padding: 12px 14px;
+    font-size: 13.5px; box-shadow: 0 6px 20px rgba(0,0,0,.25); display: none;
+  }
+  .toast.show { display: block; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+  .sent-badge { color: var(--ok); font-size: 13px; font-weight: 700; display: none; margin-top: 8px; }
+  .sent-badge.show { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-icon">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="3" width="12" height="15" rx="2"/>
+        <path d="M6 18H4a2 2 0 0 1-2-2V5"/>
+        <path d="M9 8h6M9 11h6"/>
+      </svg>
+    </div>
+    <div>
+      <h1>Duplex Helper</h1>
+      <p class="tagline">Two-sided printing without flipping pages by hand</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- HOME VIEW -->
+  <div id="homeView">
+    <div id="homeBanner" class="banner"></div>
+
+    <div id="drop" class="card drop">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="margin:0 auto; display:block;">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+        <path d="M14 2v6h6M12 18v-6M9 15l3-3 3 3"/>
+      </svg>
+      <h2>Pick a PDF or photos</h2>
+      <button id="pickBtn" class="btn-primary btn-lg btn-block" type="button" style="margin-top:12px;">Choose PDF or Photos</button>
+      <p style="margin-top:12px;">Select one PDF, or multiple photos to combine into a PDF.<br>Tip: use <b>Share &rarr; Duplex Helper</b> from WhatsApp, Files or Gallery.</p>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>How this works (1, 2, 3 page order)</summary>
+        <ul class="help">
+          <li><b>File 1</b> prints the odd pages in reverse order.</li>
+          <li>You <b>flip the whole stack over once</b> and put it back in the tray.</li>
+          <li><b>File 2</b> prints the even pages in reverse order onto the backs.</li>
+        </ul>
+        <p>When it finishes, the pages come out in normal <b>1, 2, 3&hellip;</b> reading order — nothing to re-sort. If your PDF has an odd page count, File 2 starts with one blank page so the last sheet's back stays empty.</p>
+      </details>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Print plugin setup (Mopria / HP / Samsung)</summary>
+        <p>With <b>Mopria</b> selected as the print method, tapping <b>Print File 1</b> or <b>Print File 2</b> opens Android's print dialog straight from this app.</p>
+        <ul class="help">
+          <li>Install <b>Mopria Print Service</b> from Google Play (free, works with HP Smart Tank 520/540 and most Wi-Fi printers).</li>
+          <li>Turn <b>Mopria Print Service</b> ON and turn <b>Default Print Service</b> OFF so your phone doesn't show duplicate printers.</li>
+          <li>Connect your phone to the <b>same Wi-Fi</b> as the PC running the Print Bridge.</li>
+        </ul>
+        <div class="row">
+          <button type="button" class="btn-soft btn-sm grow" onclick="AndroidBridge.openPrintSettings()">Open Print Settings</button>
+          <button type="button" class="btn-sm grow" onclick="AndroidBridge.openUrl('https://play.google.com/store/apps/details?id=org.mopria.printplugin')">Get Mopria</button>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <!-- READY VIEW -->
+  <div id="readyView" style="display:none;">
+    <div class="topbar">
+      <button type="button" class="btn-sm" onclick="App.reset()">&#8592; New file</button>
+      <span class="pill" id="methodPill">Manual duplex</span>
+    </div>
+
+    <div class="card">
+      <div class="step-title" id="docTitle" style="margin-top:0;"></div>
+      <p class="meta" id="docMeta"></p>
+    </div>
+
+    <div id="msgBanner" class="banner"></div>
+
+    <div class="card">
+      <label class="field">Print method</label>
+      <div class="seg">
+        <button type="button" id="segPlugin" class="active" onclick="App.setMethod('plugin')">Mopria / Plugin</button>
+        <button type="button" id="segDirect" onclick="App.setMethod('direct')">Direct Wi-Fi (No plugin)</button>
+      </div>
+
+      <div id="pluginBox">
+        <p class="meta" style="margin-bottom:10px;">Opens the Android print dialog directly. Choose your printer (Mopria / HP Print Service / Default Print Service).</p>
+      </div>
+
+      <div id="directBox" style="display:none;">
+        <label class="field" for="bridgeIp">PC Bridge IP address (port 631)</label>
+        <div class="row" style="flex-wrap:nowrap;">
+          <input type="text" id="bridgeIp" class="grow" placeholder="192.168.8.160" inputmode="decimal" style="flex:1;">
+          <button type="button" class="btn-soft btn-sm" onclick="App.discoverBridge()">Find</button>
+        </div>
+        <label class="check"><input type="checkbox" id="monoCheck"> Black &amp; white (monochrome) printing</label>
+        <p class="meta" id="bridgeHint">Sends straight to the Print Bridge app on your PC over Wi-Fi — no print plugin required.</p>
+      </div>
+
+      <div class="banner warn show" style="margin:10px 0 0;">
+        <b>Important in the print dialog:</b> keep <b>Two-sided / Duplex = OFF</b> and <b>Copies = 1</b>. This app already orders the pages for manual duplex.
+      </div>
+    </div>
+
+    <div class="card" id="step1Card">
+      <div class="step-head">
+        <span class="n">1</span>
+        <div style="flex:1;">
+          <div class="step-title">Print File 1</div>
+          <div>Odd pages, in reverse order (<span id="oddCount"></span> sheet(s)).</div>
+          <code id="f1"></code>
+        </div>
+      </div>
+      <button type="button" class="btn-primary btn-lg btn-block" style="margin-top:14px;" onclick="App.printPart(1)">Print File 1 Now</button>
+      <div class="sent-badge" id="sent1">&#10003; File 1 sent &mdash; reload the stack flipped over before printing File 2.</div>
+      <div class="links">
+        <button type="button" onclick="AndroidBridge.savePdf(1)">Save PDF 1</button>
+        <button type="button" onclick="AndroidBridge.sharePdf(1)">Share / Open</button>
+      </div>
+    </div>
+
+    <div class="card" style="border:2px solid #93c5fd; background:#f8fbff;">
+      <div class="step-head">
+        <span class="n" style="background:#2563eb; color:#fff;">2</span>
+        <div style="flex:1;">
+          <div class="step-title">Flip the whole stack over once</div>
+          <div class="step-body" style="margin-bottom:0;">
+            <b>Keep the sheets together</b> &mdash; don't separate or shuffle them. Turn the stack over and put it back into the paper tray the way you normally load paper.
+          </div>
+        </div>
+      </div>
+      <div class="flip-visual">
+        <svg width="250" height="78" viewBox="0 0 250 78">
+          <!-- Stack of sheets -->
+          <g transform="translate(18,18)">
+            <rect x="8" y="18" width="52" height="30" rx="3" fill="#cbd5e1"/>
+            <rect x="4" y="12" width="52" height="30" rx="3" fill="#94a3b8"/>
+            <rect x="0" y="6" width="52" height="30" rx="3" fill="#ffffff" stroke="#64748b"/>
+            <text x="26" y="25" text-anchor="middle" font-size="11" font-weight="bold" fill="#2563eb">ODD</text>
+          </g>
+          <!-- Curved flip arrow -->
+          <path d="M95 54 C 100 10, 145 10, 152 42" fill="none" stroke="#2563eb" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M144 37 L153 45 L159 33" fill="none" stroke="#2563eb" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <!-- Flipped stack -->
+          <g transform="translate(172,18)">
+            <rect x="0" y="6" width="52" height="30" rx="3" fill="#fff" stroke="#64748b"/>
+            <text x="26" y="25" text-anchor="middle" font-size="11" font-weight="bold" fill="#16a34a">BACK</text>
+          </g>
+          <text x="44" y="72" font-size="10" fill="#5b6878">Top of stack</text>
+          <text x="170" y="72" font-size="10" fill="#5b6878">Flip together</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="card" id="step3Card">
+      <div class="step-head">
+        <span class="n">3</span>
+        <div style="flex:1;">
+          <div class="step-title">Print File 2</div>
+          <div>Even pages, in reverse order (<span id="evenCount"></span> pages).</div>
+          <code id="f2"></code>
+          <p class="meta" id="blankNote" style="display:none;">Includes 1 leading blank page so the back of the last sheet stays empty.</p>
+        </div>
+      </div>
+      <button type="button" class="btn-primary btn-lg btn-block" style="margin-top:14px;" onclick="App.printPart(2)">Print File 2 Now</button>
+      <div class="links">
+        <button type="button" onclick="AndroidBridge.savePdf(2)">Save PDF 2</button>
+        <button type="button" onclick="AndroidBridge.sharePdf(2)">Share / Open</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<div id="loadingOverlay" class="overlay">
+  <div class="card" style="max-width:340px; width:100%; text-align:center; margin:0;">
+    <div class="spinner"></div>
+    <div id="loadingText" style="font-weight:600; font-size:15px;">Working...</div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script src="pdf-lib.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

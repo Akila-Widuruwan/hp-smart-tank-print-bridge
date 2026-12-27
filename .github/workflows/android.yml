@@ -1,0 +1,89 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+    tags:
+      - 'android-v*'
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing release tag to attach the signed APK to (e.g. android-v1.0.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure Android platform 35 and build-tools 35.0.0
+        run: |
+          echo "y" | sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Decode release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/duplex-release.jks"
+            echo "KEYSTORE_READY=1" >> "$GITHUB_ENV"
+          else
+            echo "KEYSTORE_READY=0" >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; APK will be signed with an ephemeral test key."
+          fi
+
+      - name: Build and sign APK
+        run: |
+          if [ "$KEYSTORE_READY" = "1" ]; then
+            python android/build_apk.py \
+              --keystore "$RUNNER_TEMP/duplex-release.jks" \
+              --ks-pass "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
+              --key-pass "${{ secrets.ANDROID_KEY_PASSWORD }}" \
+              --alias "${{ secrets.ANDROID_KEY_ALIAS }}"
+          else
+            python android/build_apk.py
+          fi
+
+      - name: Inspect APK metadata
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging android/dist/Duplex-Helper-Android-v1.0.0.apk | head -8
+          ls -lh android/dist/
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Duplex-Helper-Android-APK
+          path: android/dist/Duplex-Helper-Android-v1.0.0.apk
+          if-no-files-found: error
+
+      - name: Attach APK to GitHub release
+        if: startsWith(github.ref, 'refs/tags/android-v') || github.event.inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF#refs/tags/}"; fi
+          gh release upload "$TAG" "android/dist/Duplex-Helper-Android-v1.0.0.apk#Duplex-Helper-Android-v1.0.0.apk" --clobber

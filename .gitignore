@@ -25,3 +25,6 @@ build/
 dist-exe/
 build-exe/
 dist-installer/
+
+# Android signing secrets (never commit private keys)
+android/keystore/

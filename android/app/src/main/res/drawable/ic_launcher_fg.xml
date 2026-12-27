@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back sheet -->
+    <path
+        android:fillColor="#93c5fd"
+        android:pathData="M36,30 L68,30 L68,72 L36,72 Z" />
+    <!-- Front sheet -->
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M41,36 L75,36 L75,79 L41,79 Z" />
+    <!-- Page lines -->
+    <path
+        android:strokeColor="#2563eb"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M47,46 L68,46 M47,53 L68,53 M47,60 L62,60" />
+    <!-- Cycle arrows badge -->
+    <path
+        android:fillColor="#1e40af"
+        android:pathData="M25,52 m-13,0 a13,13 0 1,1 26,0 a13,13 0 1,1 -26,0" />
+    <path
+        android:strokeColor="#ffffff"
+        android:strokeWidth="2.2"
+        android:fillColor="@android:color/transparent"
+        android:strokeLineCap="round"
+        android:pathData="M20,50 a5,5 0 0,1 9,-1 M20,46 L20,50 L24,50 M30,54 a5,5 0 0,1 -9,1 M30,58 L30,54 L26,54" />
+</vector>
